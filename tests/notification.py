@@ -61,6 +61,14 @@ def emit(member, number, value):
 def check():
     subprocess.run(['gdbus', 'wait', '--session', '--timeout', '5', name], check=True)
     portal = Gio.DBusProxy.new_sync(bus, 0, None, name, '/org/freedesktop/portal/desktop', interface)
+    destinations = []
+
+    def observe(connection, message, incoming, data):
+        if incoming and message.get_interface() == interface and message.get_member() == 'ActionInvoked':
+            destinations.append(message.get_destination())
+        return message
+
+    bus.add_filter(observe, None)
     portal.connect('g-signal', lambda p, sender, method, args:
                    receive(bus, sender, None, interface, method, args, None))
     assert portal.get_cached_property('version').unpack() == 2
@@ -72,8 +80,10 @@ def check():
                                      'target': V('s', 'hour')}])}
     portal.AddNotification('(ssa{sv})', app, 'event', data)
     args, first = expect('Notify')
+    key = args[5][2]
+    assert key and key != 'default' and 'hour' not in key and 'snooze' not in key
     assert args == ('', 0, 'calendar', 'Meeting', 'Room 3',
-                    ['default', '', 'snooze::hour', 'Later'],
+                    ['default', '', key, 'Later'],
                     {'desktop-entry': app, 'urgency': 2}, -1), args
     # Hold the reply until both an update and an unrelated withdrawal arrive.
     portal.AddNotification('(ssa{sv})', app, 'event', dict(data, priority=V('s', 'low')))
@@ -101,6 +111,39 @@ def check():
     emit('ActionInvoked', 14, args[5][2])
     assert expect('Activate') == (platform,)
     assert expect('ActionInvoked') == (app, 'event', 'snooze', ['hour', platform])
+    assert destinations == [bus.get_unique_name()]
+
+    hints = {'category': V('s', 'im.received'), 'sound': V('s', 'silent'),
+             'priority': V('s', 'high'), 'display-hint': V('as', ['transient', 'show-as-new']),
+             'markup-body': V('s', 'Read <a href="https://example.org">A &amp; <b>B</b></a>.'),
+             'buttons': V('aa{sv}', [{'label': V('s', 'First'), 'action': V('s', 'default')},
+                                      {'action': V('s', 'app.hidden')},
+                                      {'label': V('s', 'Next'), 'action': V('s', 'app.next')}])}
+    portal.AddNotification('(ssa{sv})', app, 'hint', {})
+    _, old = expect('Notify')
+    portal.AddNotification('(ssa{sv})', app, 'hint', hints)
+    old.return_value(V('(u)', (21,)))
+    assert expect('CloseNotification') == (21,)
+    args, replacement = expect('Notify')
+    assert args[1] == 0 and args[4] == 'Read A & B.'
+    assert args[6] == {'desktop-entry': app, 'urgency': 1, 'transient': True,
+                       'category': 'im.received', 'suppress-sound': True}
+    first_key, first_label, second_key, second_label = args[5]
+    assert first_label == 'First' and second_label == 'Next'
+    assert first_key != second_key and 'default' not in (first_key, second_key)
+    replacement.return_value(V('(u)', (22,)))
+    emit('ActionInvoked', 22, 'default')
+    emit('ActionInvoked', 22, first_key)
+    assert expect('Activate') == ({},)
+    assert expect('ActionInvoked') == (app, 'hint', 'default', [{}])
+    hints['body'] = V('s', 'Plain & <literal>')
+    portal.AddNotification('(ssa{sv})', app, 'hint', hints)
+    args, current = expect('Notify')
+    assert args[4] == 'Plain & <literal>'
+    current.return_value(V('(u)', (23,)))
+    emit('ActionInvoked', 23, first_key)
+    emit('ActionInvoked', 23, args[5][2])
+    assert expect('ActivateAction') == ('next', [], {})
 
     png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk'
                            '+A8AAQUBAScY42YAAAAASUVORK5CYII=')

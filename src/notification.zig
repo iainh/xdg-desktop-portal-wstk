@@ -35,6 +35,7 @@ const Update = struct {
 const Note = struct {
     app: [*:0]u8,
     id: [*:0]u8,
+    sender: [*c]u8 = null,
     number: u32 = 0,
     actions: std.ArrayList(Action) = .empty,
     token: [*c]u8 = null,
@@ -57,6 +58,7 @@ const Note = struct {
         n.actions.deinit(gpa);
         c.g_free(n.app);
         c.g_free(n.id);
+        c.g_free(n.sender);
         gpa.destroy(n);
     }
 
@@ -65,14 +67,9 @@ const Note = struct {
         const label = if (default) "" else string(data, "label");
         if (name.len == 0 or (!default and label.len == 0)) return;
         const target = c.g_variant_lookup_value(data, if (default) "default-action-target" else "target", null);
-        // Preserve GTK's detailed action keys, but never interpret arbitrary
-        // action names returned by the server. 'default' is reserved for clicks.
-        const key = if (default)
-            c.g_strdup("default")
-        else if (c.g_action_name_is_valid(name.ptr) == 0 or std.mem.eql(u8, name, "default"))
-            c.g_dbus_generate_guid()
-        else
-            c.g_action_print_detailed_name(name.ptr, target);
+        // The server echoes keys in broadcast signals. Keep private action
+        // targets here, and reserve 'default' for clicks on the notification.
+        const key = if (default) c.g_strdup("default") else c.g_dbus_generate_guid();
         n.actions.append(gpa, .{ .key = key, .name = c.g_strdup(name.ptr), .target = target }) catch @panic("out of memory");
         c.g_variant_builder_add(builder, "s", key);
         c.g_variant_builder_add(builder, "s", label.ptr);
@@ -97,9 +94,25 @@ const Note = struct {
         const priority = string(data, "priority");
         const urgency: u8 = if (std.mem.eql(u8, priority, "low")) 0 else if (std.mem.eql(u8, priority, "urgent")) 2 else 1;
         c.g_variant_builder_add(&hints, "{sv}", "urgency", c.g_variant_new_byte(urgency));
+        const category = string(data, "category");
+        if (category.len != 0) c.g_variant_builder_add(&hints, "{sv}", "category", c.g_variant_new_string(category.ptr));
+        if (std.mem.eql(u8, string(data, "sound"), "silent")) c.g_variant_builder_add(&hints, "{sv}", "suppress-sound", c.g_variant_new_boolean(1));
+        if (c.g_variant_lookup_value(data, "display-hint", @ptrCast("as"))) |display| {
+            defer c.g_variant_unref(display);
+            const values = c.g_variant_get_strv(display, null);
+            defer c.g_free(@ptrCast(values));
+            if (c.g_strv_contains(values, "transient") != 0) c.g_variant_builder_add(&hints, "{sv}", "transient", c.g_variant_new_boolean(1));
+            if (n.number != 0 and c.g_strv_contains(values, "show-as-new") != 0) {
+                close(bus, n.number);
+                n.number = 0;
+            }
+        }
         const icon = iconName(data, fds, &hints);
         defer c.g_free(icon);
-        const params = c.g_variant_new("(susssasa{sv}i)", "", n.number, icon orelse "", string(data, "title").ptr, string(data, "body").ptr, &actions, &hints, @as(c_int, -1));
+        const body = string(data, "body");
+        const fallback = if (body.len == 0) plainText(string(data, "markup-body")) else null;
+        defer c.g_free(fallback);
+        const params = c.g_variant_new("(susssasa{sv}i)", "", n.number, icon orelse "", string(data, "title").ptr, fallback orelse body.ptr, &actions, &hints, @as(c_int, -1));
         n.generation = generation;
         n.sending = true;
         c.g_dbus_connection_call(bus, service, path, service, "Notify", params, @ptrCast("(u)"), 0, -1, null, @ptrCast(&sent), n);
@@ -128,12 +141,35 @@ const Note = struct {
         } else if (exported) c.g_variant_builder_clear(&args);
         if (!exported) {
             c.g_variant_builder_add(&args, "v", pdata);
-            const parameters = c.g_variant_ref_sink(c.g_variant_builder_end(&args));
-            defer c.g_variant_unref(parameters);
-            c.notification_emit_action_invoked(portal, n.app, n.id, action.name, parameters);
+            const parameters = c.g_variant_new("(sssav)", n.app, n.id, action.name, &args);
+            const object_path = c.g_dbus_interface_skeleton_get_object_path(@ptrCast(@alignCast(portal)));
+            _ = c.g_dbus_connection_emit_signal(bus, n.sender, object_path, "org.freedesktop.impl.portal.Notification", "ActionInvoked", parameters, null);
         }
     }
 };
+
+// WayStep advertises plain bodies only. Keep the text of a markup-only
+// notification without showing tags, link destinations or XML escapes.
+fn plainText(markup: [:0]const u8) ?[*:0]u8 {
+    if (markup.len == 0) return null;
+    const parser = c.GMarkupParser{ .text = @ptrCast(&appendText) };
+    const text = c.g_string_new(null);
+    const context = c.g_markup_parse_context_new(&parser, 0, text, null);
+    defer c.g_markup_parse_context_free(context);
+    if (c.g_markup_parse_context_parse(context, "<body>", -1, null) == 0 or
+        c.g_markup_parse_context_parse(context, markup.ptr, -1, null) == 0 or
+        c.g_markup_parse_context_parse(context, "</body>", -1, null) == 0 or
+        c.g_markup_parse_context_end_parse(context, null) == 0)
+    {
+        _ = c.g_string_free(text, 1);
+        return null;
+    }
+    return c.g_string_free(text, 0);
+}
+
+fn appendText(_: *c.GMarkupParseContext, bytes: [*]const u8, len: usize, text: *c.GString, _: ?*anyopaque) callconv(.c) void {
+    _ = c.g_string_append_len(text, bytes, @intCast(len));
+}
 
 fn imageData(hints: *c.GVariantBuilder, bytes: []const u8) void {
     const img = raster.decodeImage(gpa, bytes, .{ .svg_size = 128 }) catch return;
@@ -242,6 +278,8 @@ fn add(portal: *c.Notification, call: *c.GDBusMethodInvocation, fds: ?*c.GUnixFD
         notes.append(gpa, n) catch @panic("out of memory");
         break :blk n;
     };
+    c.g_free(n.sender);
+    n.sender = c.g_strdup(c.g_dbus_method_invocation_get_sender(call));
     if (n.sending) {
         if (n.queued) |old| old.deinit();
         if (fds) |list| _ = c.g_object_ref(list);
@@ -294,6 +332,8 @@ pub fn exportPortal(bus: *c.GDBusConnection) !*c.GDBusInterfaceSkeleton {
     const portal = c.notification_skeleton_new().?;
     errdefer c.g_object_unref(portal);
     c.notification_set_version(portal, 2);
+    // FDO capabilities like 'actions' do not imply support for specific
+    // portal categories or button purposes, the only advertised options.
     c.notification_set_supported_options(portal, c.g_variant_new_array(@ptrCast("{sv}"), null, 0));
     _ = c.g_signal_connect_data(portal, "handle-add-notification", @ptrCast(&add), null, null, 0);
     _ = c.g_signal_connect_data(portal, "handle-remove-notification", @ptrCast(&remove), null, null, 0);
