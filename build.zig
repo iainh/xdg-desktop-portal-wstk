@@ -10,7 +10,11 @@ pub fn build(b: *std.Build) void {
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$dir.Settings.xml" "$dir.FileChooser.xml" "$dir.AppChooser.xml" "$dir.Access.xml" "$dir.Request.xml"
+        \\for iface in Settings FileChooser AppChooser Access Account Request; do
+        \\    set -- "$@" "$dir.$iface.xml"
+        \\done
+        \\shift
+        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$@"
         ,
         "generate",
     });

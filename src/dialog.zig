@@ -72,12 +72,12 @@ pub fn deinit(d: *Dialog) void {
     d.release();
 }
 
-fn copy(ctx: *anyopaque, data: []const u8) void {
+pub fn copy(ctx: *anyopaque, data: []const u8) void {
     const display: *client.Display = @ptrCast(@alignCast(ctx));
     display.setSelection(.{ .items = &.{ .{ .mime = "text/plain;charset=utf-8", .data = data }, .{ .mime = "text/plain", .data = data } } });
 }
 
-fn paste(ctx: *anyopaque, u: *ui.Context) void {
+pub fn paste(ctx: *anyopaque, u: *ui.Context) void {
     const display: *client.Display = @ptrCast(@alignCast(ctx));
     const mime = if (display.selectionHas("text/plain;charset=utf-8")) "text/plain;charset=utf-8" else "text/plain";
     const data = display.readSelectionNow(mime, 200) orelse return;

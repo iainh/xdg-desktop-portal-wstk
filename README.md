@@ -32,6 +32,11 @@ move between buttons and choices, Space to toggle a checkbox and the arrow
 keys to select a radio button. Press Esc to deny access. The dialog returns
 your choices only if you grant access. The calling portal enforces the decision.
 
+`org.freedesktop.impl.portal.Account` lets you review your user ID, name
+and picture before sharing them. It reads AccountsService when available,
+otherwise it uses your local account and `~/.face`. Edit the fields or clear
+the picture path to omit it. Edits never change your system account.
+
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
 palette as WSTK controls. It emits `SettingChanged` when the accent changes.
@@ -41,7 +46,7 @@ export GNOME-specific settings.
 Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
 need implementations before WSTK can replace it:
 
-- Account and DynamicLauncher for account and launcher dialogs
+- DynamicLauncher for launcher installation
 - Notification, Inhibit and Email for desktop services
 - Print for print settings, preview and printing
 
@@ -63,7 +68,7 @@ zig build test-ui
 Add `--fork=../wstk` to use a sibling checkout instead of the pinned
 release. Both test commands use a private session bus and temporary
 WayStep defaults. `test` checks Settings without a display. `test-ui` runs
-FileChooser, AppChooser and Access in a headless compositor and needs `waystep`
+the portal dialogs in a headless compositor and needs `waystep`
 and `waystepctl` on `PATH`.
 
 ## Select WSTK for settings and dialogs
@@ -82,6 +87,7 @@ org.freedesktop.impl.portal.Settings=wstk
 org.freedesktop.impl.portal.FileChooser=wstk
 org.freedesktop.impl.portal.AppChooser=wstk
 org.freedesktop.impl.portal.Access=wstk
+org.freedesktop.impl.portal.Account=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,

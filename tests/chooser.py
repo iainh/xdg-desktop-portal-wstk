@@ -1,6 +1,7 @@
 """Exercise the backend on a private bus inside tests/headless.sh."""
 
 from pathlib import Path
+import os
 import subprocess
 import sys
 import time
@@ -16,7 +17,10 @@ variant = GLib.Variant
 
 
 def request(method, path=handle, apps=None, **options):
-    if method == 'AccessDialog':
+    if method == 'GetUserInformation':
+        interface = 'org.freedesktop.impl.portal.Account'
+        args = variant('(ossa{sv})', (path, 'org.example.Notes', '', options))
+    elif method == 'AccessDialog':
         interface = 'org.freedesktop.impl.portal.Access'
         args = variant('(osssssa{sv})', (path, 'org.example.Meet', '', 'Allow camera access?',
                        'Meet wants to use your camera.', '', options))
@@ -43,6 +47,19 @@ def result(pending):
 
 def ctl(*args):
     subprocess.run(['waystepctl', *args], check=True, stdout=subprocess.DEVNULL)
+
+
+def check_account():
+    denied = request('GetUserInformation')
+    ctl('key', 'Return')
+    assert result(denied) == (1, {})
+
+    avatar = Path.home() / '.face'
+    avatar.write_bytes(b'P6\n4 4\n255\n' + b'\x11\x33\x55' * 16)
+    approved = request('GetUserInformation', reason=variant('s', 'Add your name to shared notes.'))
+    for key in ['Tab', 'Tab', 'x', 'Tab', 'y', 'Tab', 'Tab', 'Tab', 'Return']:
+        ctl('key', key)
+    assert result(approved) == (0, {'id': 'x', 'name': 'y', 'image': avatar.as_uri()})
 
 
 def check_access():
@@ -147,11 +164,12 @@ def check_files():
     assert result(other) == (0, {'uris': [folder.as_uri()], 'writable': False})
 
 
-with subprocess.Popen([sys.argv[1]]) as backend:
+with subprocess.Popen([sys.argv[1]], env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent')) as backend:
     try:
         subprocess.run(['gdbus', 'wait', '--session', '--timeout', '5', service], check=True)
         check_files()
         check_apps()
         check_access()
+        check_account()
     finally:
         backend.terminate()

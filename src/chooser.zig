@@ -5,6 +5,7 @@ const Options = @import("options.zig");
 const Dialog = @import("dialog.zig");
 const AppDialog = @import("app_dialog.zig");
 const AccessDialog = @import("access_dialog.zig");
+const Form = @import("form.zig");
 const Chooser = @This();
 const gpa = std.heap.c_allocator;
 const String = [*:0]const u8;
@@ -54,6 +55,23 @@ fn askAccess(_: *c.Access, call: *c.GDBusMethodInvocation, path: String, app: St
     return 1;
 }
 
+pub fn exportAccount(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceSkeleton {
+    const account = c.account_skeleton_new().?;
+    errdefer c.g_object_unref(account);
+    _ = c.g_signal_connect_data(account, "handle-get-user-information", @ptrCast(&getUser), self, null, 0);
+    const skeleton: *c.GDBusInterfaceSkeleton = @ptrCast(@alignCast(account));
+    if (c.g_dbus_interface_skeleton_export(skeleton, bus, "/org/freedesktop/portal/desktop", null) == 0) return error.ExportFailed;
+    return skeleton;
+}
+
+fn getUser(_: *c.Account, call: *c.GDBusMethodInvocation, path: String, app: String, parent: String, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
+    self.show(call, path, std.mem.span(parent), .{ .form = std.mem.span(app) }, options) catch |err| {
+        std.log.warn("Account: {t}", .{err});
+        reply(call, 2, null);
+    };
+    return 1;
+}
+
 const Choices = [*:null]const ?String;
 
 fn chooseApp(_: *c.AppChooser, call: *c.GDBusMethodInvocation, path: String, _: String, parent: String, choices: Choices, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
@@ -86,7 +104,7 @@ fn handle(_: *c.FileChooser, call: *c.GDBusMethodInvocation, path: String, _: St
     return 1;
 }
 
-const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt };
+const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt, form: []const u8 };
 
 fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, input: Input, options: *c.GVariant) !void {
     const r = try gpa.create(Request);
@@ -106,6 +124,11 @@ fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:
     const config = wstk.gtk_settings.fontConfig(r.arena.allocator(), self.io, self.env, home) orelse wstk.ui.FontConfig{};
     const accent = wstk.ui.readAccent(gpa, self.io, self.env);
     const window = switch (input) {
+        .form => |app| blk: {
+            r.dialog = .{ .form = undefined };
+            try r.dialog.form.init(r, config, accent, app);
+            break :blk r.dialog.form.window;
+        },
         .access => |prompt| blk: {
             r.dialog = .{ .access = undefined };
             try r.dialog.access.init(r, config, accent, prompt);
@@ -147,7 +170,7 @@ pub const Request = struct {
     options: *c.GVariant,
     object: *c.Request,
     watch: c_uint = 0,
-    dialog: union(enum) { files: Dialog, apps: AppDialog, access: AccessDialog } = undefined,
+    dialog: union(enum) { files: Dialog, apps: AppDialog, access: AccessDialog, form: Form } = undefined,
     imported: ?*c.struct_zxdg_imported_v2 = null,
     modal: ?*c.struct_xdg_dialog_v1 = null,
 
@@ -181,7 +204,10 @@ pub const Request = struct {
     fn close(obj: *c.Request, call: *c.GDBusMethodInvocation, r: *Request) callconv(.c) c_int {
         if (!r.authorized(call)) return 1;
         c.request_complete_close(obj, call);
-        r.respond(if (r.dialog == .access) 2 else 1, null);
+        r.respond(switch (r.dialog) {
+            .files, .apps => 1,
+            else => 2,
+        }, null);
         return 1;
     }
 
