@@ -187,7 +187,11 @@ fn paint(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
 
 fn cancel(ctx: *anyopaque) void {
     const d: *Form = @ptrCast(@alignCast(ctx));
-    d.request.finish(null);
+    if (d.launcher != null) return d.request.finish(null);
+    var dict: c.GVariantDict = undefined;
+    c.g_variant_dict_init(&dict, null);
+    for ([_][*:0]const u8{ "id", "name", "image" }) |key| c.g_variant_dict_insert(&dict, key, "s", "");
+    d.request.respond(1, c.g_variant_dict_end(&dict));
 }
 
 fn input(ctx: *anyopaque, ev: wstk.client.Input) void {

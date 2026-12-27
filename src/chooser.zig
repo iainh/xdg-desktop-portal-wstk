@@ -245,10 +245,8 @@ pub const Request = struct {
     fn close(obj: *c.Request, call: *c.GDBusMethodInvocation, r: *Request) callconv(.c) c_int {
         if (!r.authorized(call)) return 1;
         c.request_complete_close(obj, call);
-        r.respond(switch (r.dialog) {
-            .files, .apps => 1,
-            else => 2,
-        }, null);
+        // Request.Close aborts the operation. Only a user dismissal returns 1.
+        r.respond(2, null);
         return 1;
     }
 

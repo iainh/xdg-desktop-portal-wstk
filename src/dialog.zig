@@ -11,6 +11,9 @@ const gpa = std.heap.c_allocator;
 const location_id = ui.Id.of("location", 0);
 const name_id = ui.Id.of("name", 0);
 const list_id = ui.Id.of("files", 0);
+const write_id = ui.Id.of("write", 0);
+const filter_id = ui.Id.of("filter", 0);
+const hidden_id = ui.Id.of("hidden", 0);
 
 request: *Request,
 window: *client.Surface = undefined,
@@ -25,6 +28,7 @@ creating: bool = false,
 list: ui.Context.ListState = .{},
 selected_count: usize = 0,
 anchor: ?usize = null,
+preview: ?*wstk.raster.Image = null,
 hidden: bool = false,
 choice_top: usize = 0,
 message: []const u8 = "",
@@ -59,6 +63,7 @@ pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wst
 }
 
 fn release(d: *Dialog) void {
+    d.clearPreview();
     d.folder.arena.deinit();
     d.location.deinit(gpa);
     d.name.deinit(gpa);
@@ -87,12 +92,29 @@ pub fn paste(ctx: *anyopaque, u: *ui.Context) void {
 
 fn navigate(d: *Dialog, target: []const u8) !void {
     try d.folder.load(target, &d.options, d.hidden);
+    d.clearPreview();
     d.list = .{};
     d.selected_count = 0;
     d.anchor = null;
     d.message = "";
     d.u.focus = list_id;
     try d.location.setText(gpa, d.folder.path);
+}
+
+fn clearPreview(d: *Dialog) void {
+    if (d.preview) |img| img.release();
+    d.preview = null;
+}
+
+fn thumbnail(path: [:0]const u8) ?*wstk.raster.Image {
+    const mime = c.g_content_type_guess(path.ptr, null, 0, null) orelse return null;
+    defer c.g_free(mime);
+    if (c.g_str_has_prefix(mime, "image/") == 0 or c.g_file_test(path.ptr, c.G_FILE_TEST_IS_REGULAR) == 0) return null;
+    const image = wstk.raster.loadImage(gpa, path, .{ .svg_size = 128 }) catch return null;
+    const longest = @max(image.width, image.height);
+    if (longest <= 128) return image;
+    defer image.release();
+    return wstk.raster.scaleImage(image, @max(1, image.width * 128 / longest), @max(1, image.height * 128 / longest)) catch null;
 }
 
 fn select(d: *Dialog, index: usize, mods: ui.Mods) !void {
@@ -112,6 +134,8 @@ fn select(d: *Dialog, index: usize, mods: ui.Mods) !void {
     d.selected_count = 0;
     for (entries) |e| d.selected_count += @intFromBool(e.selected);
     d.message = "";
+    d.clearPreview();
+    if (!item.dir and item.selected) d.preview = thumbnail(item.path);
     if (d.options.mode == .save and !item.dir) try d.name.setText(gpa, item.name);
 }
 
@@ -176,7 +200,7 @@ fn overlay(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
 
 fn cancel(ctx: *anyopaque) void {
     const d: *Dialog = @ptrCast(@alignCast(ctx));
-    d.request.finish(null);
+    d.request.respond(1, d.options.results(&.{}) catch null);
 }
 
 fn input(ctx: *anyopaque, ev: client.Input) void {
@@ -270,6 +294,21 @@ fn pass(d: *Dialog) !Action {
     return d.browser(key);
 }
 
+fn toggle(d: *Dialog, id: ui.Id, area: ui.Rect, label: []const u8, state: *bool) bool {
+    const u = &d.u;
+    if (u.focus == id) {
+        u.relief(area, .groove);
+        if (u.event == .key and u.event.key.key == .char and u.event.key.key.char == ' ') {
+            state.* = !state.*;
+            u.changed = true;
+            return true;
+        }
+    }
+    if (!u.checkBox(id, area, label, state)) return false;
+    u.focus = id;
+    return true;
+}
+
 fn browser(d: *Dialog, key: ui.Key) !Action {
     const u = &d.u;
     const o = &d.options;
@@ -291,6 +330,7 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
             return .{ .go = d.folder.path };
         },
         'a' => if (u.focus == list_id and o.multiple) {
+            d.clearPreview();
             d.selected_count = 0;
             for (d.folder.entries) |*e| {
                 e.selected = e.dir == o.directory;
@@ -304,7 +344,19 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
     };
     if ((key == .up and u.event.key.mods.alt) or (key == .backspace and u.focus == list_id)) return .{ .go = ".." };
     if (key == .tab) {
-        u.focus = if (u.focus == location_id) list_id else if (u.focus == list_id and o.mode == .save) name_id else location_id;
+        var order: std.ArrayList(ui.Id) = .empty;
+        defer order.deinit(gpa);
+        try order.appendSlice(gpa, &.{ location_id, list_id, hidden_id });
+        if (o.filters.len > 0) try order.append(gpa, filter_id);
+        if (o.mode == .save) try order.append(gpa, name_id);
+        for (0..o.choices.len) |i| try order.append(gpa, .of("choice", i));
+        if (o.mode == .open) try order.append(gpa, write_id);
+        const pos = std.mem.indexOfScalar(ui.Id, order.items, u.focus orelse list_id) orelse 0;
+        const count = order.items.len;
+        u.focus = order.items[(pos + (if (u.event.key.mods.shift) count - 1 else 1)) % count];
+        for (0..o.choices.len) |i| {
+            if (u.focus == ui.Id.of("choice", i)) d.choice_top = @intCast(@divTrunc(@as(i32, @intCast(i)) * step, u.theme.metrics.row_height));
+        }
         u.changed = true;
     }
     if (u.button(.of("home", 0), rect(14, 14, 68, bh), "Home", .{})) return .{ .go = d.home };
@@ -314,7 +366,15 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
     const changed = !std.mem.eql(u8, d.folder.path, d.location.text.items);
     const list_y = 14 + step;
     const list_end = bottom - 2 * step - d.extraHeight();
-    const area = rect(14, list_y, w - 28, list_end - list_y - 4);
+    var area = rect(14, list_y, w - 28, list_end - list_y - 4);
+    if (d.preview) |img| {
+        const width: i32 = @intCast(img.width);
+        const height: i32 = @intCast(img.height);
+        if (area.h >= height) {
+            area.w -= 140;
+            u.image(img, rect(w - 142 + @divTrunc(128 - width, 2), list_y + @divTrunc(area.h - height, 2), width, height));
+        }
+    }
     const mods: ui.Mods = switch (u.event) {
         .press => |p| p.mods,
         .key => |k| k.mods,
@@ -336,9 +396,9 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
         }
     }
     var y = list_end;
-    if (u.checkBox(.of("hidden", 0), rect(14, y, 154, bh), "Show hidden files", &d.hidden)) return .{ .go = d.folder.path };
+    if (d.toggle(hidden_id, rect(14, y, 154, bh), "Show hidden files", &d.hidden)) return .{ .go = d.folder.path };
     if (o.filters.len > 0) {
-        if (try u.popUp(.of("filter", 0), rect(180, y, w - 194, bh), &o.filter, .{ .items = o.labels })) return .{ .go = d.folder.path };
+        if (try u.popUp(filter_id, rect(180, y, w - 194, bh), &o.filter, .{ .items = o.labels })) return .{ .go = d.folder.path };
     } else if (o.mode == .batch) {
         var buf: [80]u8 = undefined;
         u.label(rect(180, y, w - 194, bh), try std.fmt.bufPrint(&buf, "Save {d} files in the selected folder", .{o.files.len}), .{ .alignment = .right });
@@ -348,6 +408,7 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
         u.label(rect(14, y, 80, bh), "Save as:", .{});
         const edit = try u.textField(name_id, &d.name, rect(98, y, w - 112, bh), .{});
         if (edit == .edited) {
+            d.clearPreview();
             if (d.list.selected) |i| d.folder.entries[i].selected = false;
             d.list.selected = null;
             d.selected_count = 0;
@@ -362,7 +423,7 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
         for (o.choices, 0..) |*ch, i| {
             const top = r.y + @as(i32, @intCast(i)) * step;
             if (ch.ids.len == 0) {
-                _ = u.checkBox(.of("choice", i), rect(r.x, top, r.w, bh), ch.label, &ch.checked);
+                _ = d.toggle(.of("choice", i), rect(r.x, top, r.w, bh), ch.label, &ch.checked);
             } else {
                 const label = @min(@divTrunc(r.w, 2), @max(84, u.textWidth(null, ch.label) + 18));
                 u.label(rect(r.x, top, label, bh), ch.label, .{});
@@ -372,7 +433,7 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
     }
     const hint = if (changed) "Press Go to open this location." else if (o.multiple) "Ctrl-click to add items, Shift-click to select a range." else if (o.directory) "Select a folder or use the current folder." else "";
     u.label(rect(12, bottom - step, w - 24, bh), if (d.message.len > 0) d.message else hint, .{ .color = if (d.message.len > 0) .hex(0xa12424) else pal.secondary });
-    if (o.mode == .open) _ = u.checkBox(.of("write", 0), rect(14, bottom, 148, bh), "Allow writing", &o.writable);
+    if (o.mode == .open) _ = d.toggle(write_id, rect(14, bottom, 144, bh), "Allow writing", &o.writable);
     if ((o.mode != .open or o.directory) and u.button(.of("new", 0), rect(if (o.mode == .open) 158 else 14, bottom, 108, bh), "New Folder…", .{})) {
         d.creating = true;
         d.message = "";

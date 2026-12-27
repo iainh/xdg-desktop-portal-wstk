@@ -115,7 +115,7 @@ pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
         .multiple = mode == .open and boolean(v, "multiple", false),
         .accept = try buttonLabel(a, v, "accept_label", if (mode != .open) "Save" else if (directory) "Select" else "Open"),
         .folder = std.fs.path.dirname(file) orelse folder,
-        .name = if (validName(name)) name else std.fs.path.basename(file),
+        .name = if (file.len != 0) std.fs.path.basename(file) else if (validName(name)) name else "",
         .choices = choices,
     };
     if (mode == .batch) {
@@ -141,10 +141,19 @@ pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
         o.filters = try a.alloc(Variant, o.labels.len);
         for (o.filters, 0..) |*f, i| {
             f.* = if (count != 0) c.g_variant_get_child_value(filters, i).? else c.g_variant_ref(current).?;
-            if (current != null and c.g_variant_equal(current, f.*) != 0) o.filter = i;
             var text: String = undefined;
             c.g_variant_get_child(f.*, 0, "&s", &text);
             o.labels[i] = std.mem.span(text);
+        }
+        if (current) |selected| {
+            var label: String = undefined;
+            c.g_variant_get_child(selected, 0, "&s", &label);
+            for (o.labels, 0..) |text, i| {
+                if (eql(u8, text, std.mem.span(label))) {
+                    o.filter = i;
+                    break;
+                }
+            }
         }
     }
     return o;
@@ -185,20 +194,18 @@ pub fn results(o: *const Options, paths: []const [:0]const u8) !Variant {
     var dict: c.GVariantBuilder = undefined;
     c.g_variant_builder_init(&dict, @ptrCast("a{sv}"));
     c.g_variant_builder_add(&dict, "{sv}", "uris", c.g_variant_builder_end(&uris));
-    if (o.mode == .open) c.g_variant_builder_add(&dict, "{sv}", "writable", c.g_variant_new_boolean(@intFromBool(o.writable)));
-    if (o.filters.len > 0) c.g_variant_builder_add(&dict, "{sv}", "current_filter", o.filters[o.filter]);
+    c.g_variant_builder_add(&dict, "{sv}", "writable", c.g_variant_new_boolean(@intFromBool(o.mode != .open or o.writable)));
+    if (paths.len != 0 and o.filters.len > 0) c.g_variant_builder_add(&dict, "{sv}", "current_filter", o.filters[o.filter]);
     addChoices(&dict, o.choices);
     return c.g_variant_builder_end(&dict).?;
 }
 
 pub fn addChoices(dict: *c.GVariantBuilder, answers: []const Choice) void {
-    if (answers.len > 0) {
-        var choices: c.GVariantBuilder = undefined;
-        c.g_variant_builder_init(&choices, @ptrCast("a(ss)"));
-        for (answers) |ch| {
-            const answer: String = if (ch.ids.len > 0) ch.ids[ch.selected] else if (ch.checked) "true" else "false";
-            c.g_variant_builder_add(&choices, "(ss)", ch.id, answer);
-        }
-        c.g_variant_builder_add(dict, "{sv}", "choices", c.g_variant_builder_end(&choices));
+    var choices: c.GVariantBuilder = undefined;
+    c.g_variant_builder_init(&choices, @ptrCast("a(ss)"));
+    for (answers) |ch| {
+        const answer: String = if (ch.ids.len > 0) ch.ids[ch.selected] else if (ch.checked) "true" else "false";
+        c.g_variant_builder_add(&choices, "(ss)", ch.id, answer);
     }
+    c.g_variant_builder_add(dict, "{sv}", "choices", c.g_variant_builder_end(&choices));
 }

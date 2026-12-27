@@ -80,7 +80,7 @@ def check_launcher():
 def check_account():
     denied = request('GetUserInformation')
     ctl('key', 'Return')
-    assert result(denied) == (1, {})
+    assert result(denied) == (1, {'id': '', 'name': '', 'image': ''})
 
     avatar = Path.home() / '.face'
     avatar.write_bytes(b'P6\n4 4\n255\n' + b'\x11\x33\x55' * 16)
@@ -136,7 +136,7 @@ def check_apps():
 
     changed = request('ChooseApplication', apps=[a, a, 'missing', b])
     ctl('key', 'Down')
-    update([c, a, b])  # The selected application moved from row two to three.
+    update([c, a])  # An incremental update must not discard the selected app.
     ctl('key', 'Return')
     assert result(changed)[1]['choice'] == b
 
@@ -146,10 +146,14 @@ def check_apps():
     ctl('key', 'Return')
     assert result(empty)[1]['choice'] == c
 
+    dismissed = request('ChooseApplication', apps=[a])
+    ctl('key', 'Escape')
+    assert result(dismissed) == (1, {'choice': ''})
+
     cancelled = request('ChooseApplication', apps=[a])
     bus.call_sync(service, handle, 'org.freedesktop.impl.portal.Request', 'Close',
                   None, None, 0, 2000, None)
-    assert result(cancelled) == (1, {})
+    assert result(cancelled) == (2, {})
 
 
 def check_files():
@@ -159,7 +163,7 @@ def check_files():
     images = ('Images', [(0, '*.[jJ][pP][gG]'), (1, 'image/png')])
     opened = request('OpenFile', multiple=variant('b', True),
                      filters=variant('a(sa(us))', [('Text', [(0, '*.txt')]), images]),
-                     current_filter=variant('(sa(us))', images),
+                     current_filter=variant('(sa(us))', ('Images', [(0, '*.png')])),
                      choices=variant('a(ssa(ss)s)', [('keep', 'Keep', [], 'true')]))
     ctl('mods', 'ctrl')
     ctl('key', 'a')
@@ -169,17 +173,24 @@ def check_files():
         'uris': [(folder / name).as_uri() for name in ['File #1.png', 'File 2.JPG']],
         'current_filter': images, 'choices': [('keep', 'true')], 'writable': False})
 
-    saved = request('SaveFile', current_name=variant('s', 'Notes.txt'))
+    editable = request('OpenFile', choices=variant('a(ssa(ss)s)', [('keep', 'Keep', [], 'false')]))
+    for key in ['Down', 'Tab', 'Tab', 'space', 'Tab', 'space', 'Return']:
+        ctl('key', key)
+    assert result(editable) == (0, {'uris': [(folder / 'File #1.png').as_uri()],
+                                   'choices': [('keep', 'true')], 'writable': True})
+
+    saved = request('SaveFile', current_name=variant('s', 'Fallback.pdf'),
+                    current_file=variant('ay', bytes(folder / 'Notes.txt') + b'\0'))
     ctl('key', 'Return')
     ctl('key', 'Escape')  # Decline replacement, then edit just the stem.
     ctl('key', 'x')
     ctl('key', 'Return')
-    assert result(saved) == (0, {'uris': [(folder / 'x.txt').as_uri()]})
+    assert result(saved) == (0, {'uris': [(folder / 'x.txt').as_uri()], 'writable': True, 'choices': []})
     assert not (folder / 'x.txt').exists()
 
     batch = request('SaveFiles', files=variant('aay', [b'Notes.txt\0', b'Notes.txt\0']))
     ctl('key', 'Return')
-    assert result(batch) == (0, {'uris': [folder.as_uri() + '/Notes%20(1).txt',
+    assert result(batch) == (0, {'writable': True, 'choices': [], 'uris': [folder.as_uri() + '/Notes%20(1).txt',
                                         folder.as_uri() + '/Notes%20(2).txt']})
     assert result(request('SaveFiles', files=variant('aay', [b'../escape\0']))) == (2, {})
 
@@ -187,9 +198,9 @@ def check_files():
     other = request('OpenFile', handle + '2', directory=variant('b', True))
     bus.call_sync(service, handle, 'org.freedesktop.impl.portal.Request', 'Close',
                   None, None, 0, 2000, None)
-    assert result(cancelled) == (1, {})
+    assert result(cancelled) == (2, {})
     ctl('key', 'Return')
-    assert result(other) == (0, {'uris': [folder.as_uri()], 'writable': False})
+    assert result(other) == (0, {'uris': [folder.as_uri()], 'writable': False, 'choices': []})
 
 
 def check_print():

@@ -157,7 +157,10 @@ fn cancel(ctx: *anyopaque) void {
 fn allow(d: *Dialog) void {
     var dict: c.GVariantBuilder = undefined;
     c.g_variant_builder_init(&dict, @ptrCast("a{sv}"));
-    Options.addChoices(&dict, d.choices);
+    if (c.g_variant_lookup_value(d.request.options, "choices", @ptrCast("a(ssa(ss)s)"))) |choices| {
+        c.g_variant_unref(choices);
+        Options.addChoices(&dict, d.choices);
+    }
     d.request.finish(c.g_variant_builder_end(&dict));
 }
 

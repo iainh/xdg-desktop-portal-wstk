@@ -8,11 +8,14 @@ const Dialog = @This();
 const gpa = std.heap.c_allocator;
 const String = [*:0]const u8;
 const list_id = ui.Id.of("applications", 0);
+const search_id = ui.Id.of("search", 0);
 
 request: *Request,
 window: *wstk.client.Surface = undefined,
 u: ui.Context,
 target: []const u8,
+software: [*c]u8 = null,
+search_failed: bool = false,
 icons: wstk.icon_theme.Lookup,
 apps: []App = &.{},
 list: ui.Context.ListState = .{},
@@ -47,6 +50,7 @@ pub fn init(d: *Dialog, request: *Request, config: ui.FontConfig, accent: ui.Pal
     errdefer d.release();
     d.u.theme.palette = .withAccent(accent);
     d.u.focus = list_id;
+    d.software = c.g_find_program_in_path("gnome-software");
     try d.replace(choices);
     const handler: wstk.client.Handler = .{ .ctx = d, .ui = &d.u, .paint = paint, .input = input, .close = cancel };
     d.window = try chooser.display.?.window(handler, "Open With", "xdg-desktop-portal-wstk", 464, 136 + 5 * d.rowHeight());
@@ -73,6 +77,7 @@ fn targetLabel(a: std.mem.Allocator, options: *c.GVariant) ![]const u8 {
 }
 
 fn release(d: *Dialog) void {
+    c.g_free(d.software);
     App.release(d.apps);
     gpa.free(d.apps);
     d.icons.deinit();
@@ -96,8 +101,8 @@ fn loadIcon(d: *Dialog, info: *c.GDesktopAppInfo) ?*wstk.raster.Image {
     return wstk.raster.loadImage(gpa, path, .{ .svg_size = 64 }) catch null;
 }
 
-// The frontend sends a fresh recommendation list. Keep the selection by
-// desktop ID, never by row number, and drop entries that disappeared.
+// Updates can contain only newly installed handlers. Re-check desktop files
+// while merging so uninstalled applications disappear and selection follows ID.
 fn replace(d: *Dialog, choices: []const ?String) !void {
     const preferred = if (d.list.selected) |i| d.apps[i].id else Options.string(d.request.options, "last_choice");
     var next: std.ArrayList(App) = .empty;
@@ -106,8 +111,8 @@ fn replace(d: *Dialog, choices: []const ?String) !void {
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     defer seen.deinit(gpa);
     var selected: ?usize = null;
-    for (choices) |choice| {
-        const id = std.mem.span(choice.?);
+    for (0..d.apps.len + choices.len) |i| {
+        const id = if (i < d.apps.len) d.apps[i].id else std.mem.span(choices[i - d.apps.len].?);
         if (id.len == 0 or std.mem.indexOfScalar(u8, id, '/') != null) continue;
         if ((try seen.getOrPut(gpa, id)).found_existing) continue;
         const desktop = try std.fmt.allocPrintSentinel(gpa, "{s}.desktop", .{id}, 0);
@@ -133,6 +138,7 @@ fn replace(d: *Dialog, choices: []const ?String) !void {
 pub fn update(d: *Dialog, choices: []const ?String) !void {
     if (d.token != null) return; // The user already confirmed a choice.
     try d.replace(choices);
+    if (d.apps.len > 0) d.u.focus = list_id;
     d.window.redraw();
 }
 
@@ -152,7 +158,7 @@ pub fn drawRow(d: *Dialog, u: *ui.Context, row: ui.Context.Row) void {
     u.label(.{ .x = 48, .y = mid, .w = w, .h = mid - 4 }, ui.fit(u.theme.small, app.id, w - 8, &buf), .{ .font = u.theme.small, .color = u.theme.palette.secondary });
 }
 
-const Action = enum { none, cancel, open };
+const Action = enum { none, cancel, open, search };
 
 fn pass(d: *Dialog) Action {
     const u = &d.u;
@@ -172,7 +178,20 @@ fn pass(d: *Dialog) Action {
     }
     const area: ui.Rect = .{ .x = 16, .y = top, .w = w - 32, .h = bottom - top - 14 };
     const action = u.list(list_id, area, d.apps.len, &d.list, d, .{ .row_height = d.rowHeight() });
-    if (d.apps.len == 0) u.label(area, "No applications available", .{ .color = pal.secondary, .alignment = .center });
+    if (d.apps.len == 0) {
+        const search = d.software != null;
+        var message = area;
+        if (search) message.h -= bh + 8;
+        u.label(message, if (d.search_failed) "Could not start Software" else "No applications available", .{ .color = pal.secondary, .alignment = .center });
+        if (search) {
+            if (u.event == .key and u.event.key.key == .tab) {
+                u.focus = if (u.focus == search_id) list_id else search_id;
+                u.changed = true;
+            }
+            const focused = u.focus == search_id;
+            if (u.button(search_id, .{ .x = @divTrunc(w - 200, 2), .y = message.y + @divTrunc(message.h, 2) + 16, .w = 200, .h = bh }, "Find More in Software", .{ .default = focused }) or (focused and u.event == .key and u.event.key.key == .enter)) return .search;
+        }
+    }
     const enabled = d.list.selected != null and d.token == null;
     if (u.button(.of("cancel", 0), .{ .x = w - 210, .y = bottom, .w = 92, .h = bh }, "Cancel", .{})) return .cancel;
     if (u.button(.of("open", 0), .{ .x = w - 108, .y = bottom, .w = 92, .h = bh }, "Open", .{ .enabled = enabled, .default = true }) or (enabled and action.double_clicked)) return .open;
@@ -190,7 +209,10 @@ fn paint(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
 
 fn cancel(ctx: *anyopaque) void {
     const d: *Dialog = @ptrCast(@alignCast(ctx));
-    d.request.finish(null);
+    var dict: c.GVariantDict = undefined;
+    c.g_variant_dict_init(&dict, null);
+    c.g_variant_dict_insert(&dict, "choice", "s", "");
+    d.request.respond(1, c.g_variant_dict_end(&dict));
 }
 
 fn input(ctx: *anyopaque, ev: wstk.client.Input) void {
@@ -198,13 +220,22 @@ fn input(ctx: *anyopaque, ev: wstk.client.Input) void {
     const event = wstk.client.uiEvent(&d.u, ev) orelse return;
     if (event == .key and event.key.key == .escape) return cancel(ctx);
     if (d.token != null) return;
-    if (event == .key and event.key.key == .enter) return d.accept();
+    if (event == .key and event.key.key == .enter and d.u.focus != search_id) return d.accept();
     d.u.begin(event, null);
     const action = d.pass();
     d.u.end();
     d.window.redrawAfter(&d.u, event);
     switch (action) {
         .open => d.accept(),
+        .search => {
+            const mime = Options.string(d.request.options, "content_type");
+            const argument = if (mime.len > 0) c.g_strconcat("--search=", mime.ptr, @as(?String, null)) else c.g_strdup("--mode=overview");
+            defer c.g_free(argument);
+            const process = c.g_subprocess_new(0, null, d.software, argument, @as(?String, null));
+            if (process) |proc| c.g_object_unref(proc);
+            d.search_failed = process == null;
+            d.window.redraw();
+        },
         .cancel => cancel(ctx),
         .none => {},
     }
