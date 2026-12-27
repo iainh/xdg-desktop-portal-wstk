@@ -1,0 +1,57 @@
+const std = @import("std");
+const wstk_build = @import("wstk");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
+
+    const generate = b.addSystemCommand(&.{
+        "sh",       "-ec",
+        \\cd "$1"
+        \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
+        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$dir.Settings.xml" "$dir.FileChooser.xml" "$dir.Request.xml"
+        ,
+        "generate",
+    });
+    const generated = generate.addOutputDirectoryArg("dbus");
+    const wp = std.mem.trimEnd(u8, b.run(&.{ "pkg-config", "--variable=pkgdatadir", "wayland-protocols" }), "\n");
+    const dialog = wstk_build.clientProtocols(b, &.{.{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/xdg-dialog/xdg-dialog-v1.xml" }) }, "xdg-dialog-v1" }});
+    const tc = b.addTranslateC(.{ .root_source_file = b.path("src/c.h"), .target = target, .optimize = optimize });
+    wstk_build.addIncludes(wstk, tc);
+    tc.addIncludePath(dialog.include);
+    tc.addIncludePath(generated);
+    tc.linkSystemLibrary("gio-2.0", .{});
+    const c = tc.createModule();
+    const toolkit = wstk.module("wstk");
+    toolkit.addImport("c", c);
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "c", .module = c }, .{ .name = "wstk", .module = toolkit } },
+    });
+    mod.linkSystemLibrary("gio-2.0", .{});
+    mod.addCSourceFile(.{ .file = dialog.glue[0] });
+    mod.addCSourceFile(.{ .file = generated.path(b, "portal.c") });
+    const exe = b.addExecutable(.{ .name = "xdg-desktop-portal-wstk", .root_module = mod });
+    b.installArtifact(exe);
+    b.installFile("data/wstk.portal", "share/xdg-desktop-portal/portals/wstk.portal");
+    const service = "org.freedesktop.impl.portal.desktop.wstk.service";
+    const sed = b.addSystemCommand(&.{ "sed", "-e" });
+    sed.addDirectoryArg2(b.graph.path(.deployed_prefix, "bin"), .{ .prefix = "s|@bindir@|", .suffix = "|", .make_absolute = true });
+    sed.addFileArg(b.path("data/" ++ service ++ ".in"));
+    b.getInstallStep().dependOn(&b.addInstallFile(sed.captureStdOut(.{ .basename = service }), "share/dbus-1/services/" ++ service).step);
+
+    const test_cmd = b.addSystemCommand(&.{ "dbus-run-session", "--", "python3" });
+    test_cmd.addFileArg(b.path("tests/settings.py"));
+    test_cmd.addArtifactArg(exe);
+    b.step("test", "Test the backend on a private session bus").dependOn(&test_cmd.step);
+
+    const chooser = b.addSystemCommand(&.{ "sh", "-eu" });
+    chooser.addFileArg(b.path("tests/headless.sh"));
+    chooser.addFileArg(b.path("tests/chooser.py"));
+    chooser.addArtifactArg(exe);
+    b.step("test-ui", "Test FileChooser in headless WayStep").dependOn(&chooser.step);
+}

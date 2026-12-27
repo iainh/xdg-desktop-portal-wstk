@@ -1,0 +1,80 @@
+# xdg-desktop-portal-wstk
+
+This is a backend for [xdg-desktop-portal](https://github.com/flatpak/xdg-desktop-portal)
+for WayStep. It uses [WSTK](https://github.com/iainh/wstk) for dialogs and
+desktop settings, and GIO for D-Bus. Applications keep using the standard portal
+service. The backend runs on demand and does not link GTK.
+
+## What works
+
+`org.freedesktop.impl.portal.FileChooser` opens native Wayland dialogs for
+`OpenFile`, `SaveFile` and `SaveFiles`. It supports files and folders,
+multiple selections, glob and MIME filters, and application-defined choices.
+Open requests return read-only access unless you select **Allow writing**.
+Save asks before replacing an existing file. Batch saves number duplicate
+names in request order. The application writes the files.
+
+Press Ctrl+L to edit the folder path, Alt+Up to go up a level and Ctrl+H
+to show hidden files. Use Ctrl-click to toggle individual items or Shift-click
+to select a range. In folder mode, double-click to enter a folder or select
+it once and confirm. With no selection, you get the current folder.
+
+`org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
+It reads `AccentColor` from WayStep's `Global` defaults using the same
+palette as WSTK controls. It emits `SettingChanged` when the accent changes.
+`color-scheme` and `contrast` report no preference. The backend doesn't
+export GNOME-specific settings.
+
+Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
+need implementations before WSTK can replace it:
+
+- AppChooser for selecting applications
+- Access, Account and DynamicLauncher for consent and account dialogs
+- Notification, Inhibit and Email for desktop services
+- Print for print settings, preview and printing
+
+ScreenCast, Screenshot and Secret use separate backends in WayStep.
+
+## Build and test
+
+Use Zig 0.17.1, WSTK's core build dependencies, `wayland-protocols`
+with `xdg-dialog-v1`, `pkg-config`, GIO,
+`gdbus-codegen` and the D-Bus interface XML files from `xdg-desktop-portal`.
+Tests also need `dbus-run-session`, `gdbus`, Python 3 and PyGObject.
+
+```sh
+zig build
+zig build test
+zig build test-ui
+```
+
+Add `--fork=../wstk` to use a sibling checkout instead of the pinned
+release. Both test commands use a private session bus and temporary
+WayStep defaults. `test` checks Settings without a display. `test-ui` runs
+FileChooser in a headless compositor and needs `waystep` and `waystepctl`
+on `PATH`.
+
+## Select WSTK for Settings and FileChooser
+
+Build with `zig build --prefix /usr` and a staging `DESTDIR` when packaging
+for `/usr`. Install the executable, D-Bus service and `wstk.portal` together.
+The service file names the executable under the configured prefix.
+
+Copy WayStep's installed `waystep-portals.conf` to
+`$XDG_CONFIG_HOME/xdg-desktop-portal/waystep-portals.conf` (by default,
+`~/.config/xdg-desktop-portal/waystep-portals.conf`) if you don't already
+have a user override. Set these entries under `[preferred]`:
+
+```ini
+org.freedesktop.impl.portal.Settings=wstk
+org.freedesktop.impl.portal.FileChooser=wstk
+```
+
+Keep `default=gtk` and the existing exceptions. Sign out and back in,
+then read the accent through the application-facing portal:
+
+```sh
+gdbus call --session --dest org.freedesktop.portal.Desktop \
+  --object-path /org/freedesktop/portal/desktop \
+  --method org.freedesktop.portal.Settings.ReadOne org.freedesktop.appearance accent-color
+```

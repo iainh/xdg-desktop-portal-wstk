@@ -1,0 +1,13 @@
+.{
+    .name = .xdg_desktop_portal_wstk,
+    .version = "0.1.0",
+    .fingerprint = 0x4f1190ffe532436b,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .wstk = .{
+            .url = "git+https://github.com/iainh/wstk?ref=v0.13.0#c112a535c2fd93c8213135b3c8ccb9f9cb4ed194",
+            .hash = "wstk-0.13.0--GnrrcQDGQAsXdajlbSGO8C0I3TC1GI6U6asP0JUfmIa",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "data", "tests", "README.md" },
+}

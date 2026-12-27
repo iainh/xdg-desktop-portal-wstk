@@ -1,0 +1,407 @@
+const std = @import("std");
+const c = @import("c");
+const wstk = @import("wstk");
+const ui = wstk.ui;
+const client = wstk.client;
+const Options = @import("options.zig");
+const Folder = @import("folder.zig");
+const finish = @import("chooser.zig").finish;
+const Dialog = @This();
+const gpa = std.heap.c_allocator;
+const location_id = ui.Id.of("location", 0);
+const name_id = ui.Id.of("name", 0);
+const list_id = ui.Id.of("files", 0);
+
+window: *client.Surface = undefined,
+u: ui.Context,
+options: Options,
+home: []const u8,
+folder: Folder = .{},
+location: ui.TextField,
+name: ui.TextField,
+new_folder: ui.TextField,
+creating: bool = false,
+list: ui.Context.ListState = .{},
+selected_count: usize = 0,
+anchor: ?usize = null,
+hidden: bool = false,
+choice_top: usize = 0,
+message: []const u8 = "",
+confirm: bool = false,
+
+pub fn init(d: *Dialog, display: *client.Display, fonts: *wstk.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, options: Options, home: []const u8, title: []const u8) !void {
+    const u = try ui.Context.init(gpa, fonts, config);
+    const field = ui.TextField.init(u.theme.fonts.normal, .{ .h = u.theme.metrics.field_height });
+    d.* = .{ .u = u, .options = options, .home = home, .location = field, .name = field, .new_folder = field };
+    errdefer d.release();
+    d.u.theme.palette = .withAccent(accent);
+    d.u.clipboard = .{ .ctx = display, .set = copy, .request = paste };
+    d.location.editing = .standard;
+    d.name.editing = .standard;
+    d.navigate(if (options.folder.len > 0) options.folder else home) catch {
+        d.navigate(home) catch try d.navigate("/");
+    };
+    if (options.mode == .save) {
+        try d.name.setText(gpa, options.name);
+        d.name.select(std.fs.path.stem(options.name).len, 0);
+        d.u.focus = name_id;
+    }
+    const handler: client.Handler = .{ .ctx = d, .ui = &d.u, .paint = paint, .overlay = overlay, .input = input, .close = cancel };
+    const caption = if (title.len > 0) title else switch (options.mode) {
+        .open => if (options.directory) "Select Folder" else "Open File",
+        .save => "Save File",
+        .batch => "Save Files",
+    };
+    const extra = d.extraHeight();
+    d.window = try display.window(handler, caption, "xdg-desktop-portal-wstk", 620, 396 + extra);
+    d.window.setMinSize(460, 240 + extra);
+}
+
+fn release(d: *Dialog) void {
+    d.folder.arena.deinit();
+    d.location.deinit(gpa);
+    d.name.deinit(gpa);
+    d.new_folder.deinit(gpa);
+    d.u.deinit();
+}
+
+pub fn deinit(d: *Dialog) void {
+    d.window.destroy();
+    d.options.deinit();
+    d.release();
+}
+
+fn copy(ctx: *anyopaque, data: []const u8) void {
+    const display: *client.Display = @ptrCast(@alignCast(ctx));
+    display.setSelection(.{ .items = &.{ .{ .mime = "text/plain;charset=utf-8", .data = data }, .{ .mime = "text/plain", .data = data } } });
+}
+
+fn paste(ctx: *anyopaque, u: *ui.Context) void {
+    const display: *client.Display = @ptrCast(@alignCast(ctx));
+    const mime = if (display.selectionHas("text/plain;charset=utf-8")) "text/plain;charset=utf-8" else "text/plain";
+    const data = display.readSelectionNow(mime, 200) orelse return;
+    defer gpa.free(data);
+    u.received(data);
+}
+
+fn navigate(d: *Dialog, target: []const u8) !void {
+    try d.folder.load(target, &d.options, d.hidden);
+    d.list = .{};
+    d.selected_count = 0;
+    d.anchor = null;
+    d.message = "";
+    d.u.focus = list_id;
+    try d.location.setText(gpa, d.folder.path);
+}
+
+fn select(d: *Dialog, index: usize, mods: ui.Mods) !void {
+    const entries = d.folder.entries;
+    const item = &entries[index];
+    const multi = d.options.multiple and item.dir == d.options.directory;
+    for (entries) |*e| {
+        if (!multi or !mods.ctrl or e.dir != item.dir) e.selected = false;
+    }
+    if (multi and mods.shift and d.anchor != null) {
+        const from = d.anchor.?;
+        for (entries[@min(from, index) .. @max(from, index) + 1]) |*e| e.selected = e.dir == d.options.directory;
+    } else {
+        item.selected = !item.selected;
+        d.anchor = index;
+    }
+    d.selected_count = 0;
+    for (entries) |e| d.selected_count += @intFromBool(e.selected);
+    d.message = "";
+    if (d.options.mode == .save and !item.dir) try d.name.setText(gpa, item.name);
+}
+
+fn selectedFolder(d: *Dialog) ?[:0]const u8 {
+    const item = d.folder.entries[d.list.selected orelse return null];
+    return if (item.dir and item.selected) item.path else null;
+}
+
+fn submit(d: *Dialog) !void {
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const o = &d.options;
+    const dir = d.selectedFolder();
+    if (!o.directory and dir != null) return d.navigate(dir.?);
+    var paths: std.ArrayList([:0]const u8) = .empty;
+    switch (o.mode) {
+        .open => {
+            for (d.folder.entries) |item| {
+                if (item.selected and item.dir == o.directory) try paths.append(a, item.path);
+            }
+            if (paths.items.len == 0 and o.directory) try paths.append(a, d.folder.path);
+            if (paths.items.len == 0) return error.NoFile;
+            for (paths.items) |path| {
+                if (c.g_file_test(path.ptr, if (o.directory) c.G_FILE_TEST_IS_DIR else c.G_FILE_TEST_IS_REGULAR) == 0) return error.Missing;
+            }
+        },
+        .save => {
+            const name = d.name.text.items;
+            if (!Options.validName(name)) return error.InvalidName;
+            const path = try std.fs.path.joinZ(a, &.{ d.folder.path, name });
+            if (c.g_file_test(path.ptr, c.G_FILE_TEST_IS_DIR) != 0) return d.navigate(path);
+            if (!d.confirm and Folder.exists(path)) {
+                d.confirm = true;
+                d.u.focus = null;
+                return;
+            }
+            try paths.append(a, path);
+        },
+        .batch => {
+            const dest = dir orelse d.folder.path;
+            if (c.g_file_test(dest.ptr, c.G_FILE_TEST_IS_DIR) == 0) return error.Missing;
+            try paths.appendSlice(a, try Folder.batch(a, dest, o.files));
+        },
+    }
+    finish(d, try o.results(paths.items));
+}
+
+fn paint(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
+    const d: *Dialog = @ptrCast(@alignCast(ctx));
+    d.u.begin(.none, pt.surface());
+    _ = d.pass() catch {};
+    d.u.end();
+    d.u.changed = false;
+    return null;
+}
+
+fn overlay(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
+    const d: *Dialog = @ptrCast(@alignCast(ctx));
+    return d.u.overlay(pt.surface());
+}
+
+fn cancel(ctx: *anyopaque) void {
+    const d: *Dialog = @ptrCast(@alignCast(ctx));
+    finish(d, null);
+}
+
+fn input(ctx: *anyopaque, ev: client.Input) void {
+    const d: *Dialog = @ptrCast(@alignCast(ctx));
+    const event = client.uiEvent(&d.u, ev) orelse return;
+    d.u.begin(event, null);
+    const action = d.pass() catch .none;
+    d.u.end();
+    d.window.redrawAfter(&d.u, event);
+    if (action == .none) return;
+    d.window.redraw();
+    switch (action) {
+        .none => unreachable,
+        .cancel => if (d.creating) {
+            d.creating = false;
+            d.message = "";
+            d.u.focus = list_id;
+        } else if (d.confirm) {
+            d.confirm = false;
+            d.u.focus = name_id;
+        } else cancel(d),
+        .accept => d.submit() catch |err| {
+            d.message = switch (err) {
+                error.NoFile => "Select a file first.",
+                error.InvalidName => "Enter a file name without a slash.",
+                error.Missing => "The selection no longer exists.",
+                else => "Cannot open the selection.",
+            };
+        },
+        .go => |target| d.navigate(target) catch {
+            d.message = "Cannot open that folder.";
+        },
+        .create => {
+            const name = d.new_folder.text.items;
+            if (!Options.validName(name)) {
+                d.message = "Enter a folder name without a slash.";
+                return;
+            }
+            const path = std.fs.path.joinZ(gpa, &.{ d.folder.path, name }) catch return;
+            defer gpa.free(path);
+            if (c.mkdir(path.ptr, 0o777) != 0) {
+                d.message = if (Folder.exists(path)) "That name is already in use." else "Cannot create the folder.";
+                return;
+            }
+            d.creating = false;
+            d.navigate(path) catch {
+                d.message = "Cannot open the new folder.";
+            };
+        },
+    }
+}
+
+const Action = union(enum) { none, cancel, accept, create, go: []const u8 };
+
+fn extraHeight(d: *Dialog) i32 {
+    const rows = @min(3, d.options.choices.len) + @as(usize, @intFromBool(d.options.mode == .save));
+    return @as(i32, @intCast(rows)) * (d.u.theme.metrics.button_height + 8);
+}
+
+fn rect(x: i32, y: i32, w: i32, h: i32) ui.Rect {
+    return .{ .x = x, .y = y, .w = w, .h = h };
+}
+
+fn pass(d: *Dialog) !Action {
+    const u = &d.u;
+    const w = d.window.width;
+    const h = d.window.height;
+    const bh = u.theme.metrics.button_height;
+    const pal = u.theme.palette;
+    const key: ui.Key = if (u.event == .key) u.event.key.key else .{ .other = 0 };
+    if (key == .escape) return .cancel;
+    u.fill(rect(0, 0, w, h), pal.gray);
+    if (d.confirm or d.creating) {
+        if (u.painting()) _ = try d.browser(key);
+        const box = ui.Context.dialogRect(rect(0, 0, w, h), @min(w - 40, 440), 168);
+        u.dialogBox(box);
+        if (d.creating) {
+            u.label(rect(box.x + 16, box.y + 14, box.w - 32, bh), "New folder", .{ .font = u.theme.fonts.bold });
+            const edit = try u.textField(.of("folder-name", 0), &d.new_folder, rect(box.x + 20, box.y + 50, box.w - 40, bh), .{});
+            u.label(rect(box.x + 16, box.y + 82, box.w - 32, bh), d.message, .{ .color = .hex(0xa12424) });
+            if (u.button(.of("back", 0), rect(box.x + box.w - 220, box.y + 120, 94, bh), "Cancel", .{})) return .cancel;
+            if (u.button(.of("create", 0), rect(box.x + box.w - 116, box.y + 120, 96, bh), "Create", .{ .default = true }) or edit == .submitted) return .create;
+            return .none;
+        }
+        u.label(rect(box.x + 16, box.y + 14, box.w - 32, bh), "Replace existing file?", .{ .font = u.theme.fonts.bold });
+        u.label(rect(box.x + 16, box.y + 44, box.w - 32, 70), d.name.text.items, .{ .wrap = true });
+        if (u.button(.of("back", 0), rect(box.x + box.w - 220, box.y + 120, 94, bh), "Cancel", .{ .default = true }) or key == .enter) return .cancel;
+        if (u.button(.of("replace", 0), rect(box.x + box.w - 116, box.y + 120, 96, bh), "Replace", .{})) return .accept;
+        return .none;
+    }
+    return d.browser(key);
+}
+
+fn browser(d: *Dialog, key: ui.Key) !Action {
+    const u = &d.u;
+    const o = &d.options;
+    const w = d.window.width;
+    const h = d.window.height;
+    const bh = u.theme.metrics.button_height;
+    const step = bh + 8;
+    const bottom = h - bh - 14;
+    const pal = u.theme.palette;
+    if (key == .char and u.event.key.mods.ctrl) switch (key.char) {
+        'l' => {
+            u.focus = location_id;
+            d.location.select(0, d.location.text.items.len);
+            u.changed = true;
+            return .none;
+        },
+        'h' => {
+            d.hidden = !d.hidden;
+            return .{ .go = d.folder.path };
+        },
+        'a' => if (u.focus == list_id and o.multiple) {
+            d.selected_count = 0;
+            for (d.folder.entries) |*e| {
+                e.selected = e.dir == o.directory;
+                d.selected_count += @intFromBool(e.selected);
+            }
+            d.list.selected = null;
+            u.changed = true;
+            return .none;
+        },
+        else => {},
+    };
+    if ((key == .up and u.event.key.mods.alt) or (key == .backspace and u.focus == list_id)) return .{ .go = ".." };
+    if (key == .tab) {
+        u.focus = if (u.focus == location_id) list_id else if (u.focus == list_id and o.mode == .save) name_id else location_id;
+        u.changed = true;
+    }
+    if (u.button(.of("home", 0), rect(14, 14, 68, bh), "Home", .{})) return .{ .go = d.home };
+    if (u.button(.of("up", 0), rect(88, 14, 48, bh), "Up", .{ .enabled = d.folder.path.len > 1 })) return .{ .go = ".." };
+    const location = try u.textField(location_id, &d.location, rect(144, 14, w - 212, bh), .{});
+    if (u.button(.of("go", 0), rect(w - 62, 14, 48, bh), "Go", .{}) or location == .submitted) return .{ .go = d.location.text.items };
+    const changed = !std.mem.eql(u8, d.folder.path, d.location.text.items);
+    const list_y = 14 + step;
+    const list_end = bottom - 2 * step - d.extraHeight();
+    const area = rect(14, list_y, w - 28, list_end - list_y - 4);
+    const mods: ui.Mods = switch (u.event) {
+        .press => |p| p.mods,
+        .key => |k| k.mods,
+        else => .{},
+    };
+    if (d.list.selected == null and u.focus == list_id and key == .down and d.folder.entries.len > 0) {
+        d.list.selected = 0;
+        u.event = .none;
+        u.changed = true;
+        try d.select(0, mods);
+    }
+    const res = u.list(list_id, area, d.folder.entries.len, &d.list, d, .{ .row_height = @max(24, u.theme.metrics.row_height) });
+    if (d.folder.entries.len == 0) u.label(area, if (o.filters.len > 0) "No matching files" else "No items to show", .{ .alignment = .center, .color = pal.secondary });
+    if (res.clicked) {
+        try d.select(d.list.selected.?, mods);
+        if (res.double_clicked and !mods.ctrl and !mods.shift) {
+            if (d.selectedFolder()) |p| return .{ .go = p };
+            return .accept;
+        }
+    }
+    var y = list_end;
+    if (u.checkBox(.of("hidden", 0), rect(14, y, 154, bh), "Show hidden files", &d.hidden)) return .{ .go = d.folder.path };
+    if (o.filters.len > 0) {
+        if (try u.popUp(.of("filter", 0), rect(180, y, w - 194, bh), &o.filter, .{ .items = o.labels })) return .{ .go = d.folder.path };
+    } else if (o.mode == .batch) {
+        var buf: [80]u8 = undefined;
+        u.label(rect(180, y, w - 194, bh), try std.fmt.bufPrint(&buf, "Save {d} files in the selected folder", .{o.files.len}), .{ .alignment = .right });
+    }
+    y += step;
+    if (o.mode == .save) {
+        u.label(rect(14, y, 80, bh), "Save as:", .{});
+        const edit = try u.textField(name_id, &d.name, rect(98, y, w - 112, bh), .{});
+        if (edit == .edited) {
+            if (d.list.selected) |i| d.folder.entries[i].selected = false;
+            d.list.selected = null;
+            d.selected_count = 0;
+            d.message = "";
+        }
+        y += step;
+    }
+    if (o.choices.len > 0) {
+        const scroll = u.beginScroll(.of("choices", 0), rect(14, y, w - 28, bottom - step - y), @as(i32, @intCast(o.choices.len)) * step, &d.choice_top);
+        defer u.endScroll(scroll);
+        const r = scroll.content;
+        for (o.choices, 0..) |*ch, i| {
+            const top = r.y + @as(i32, @intCast(i)) * step;
+            if (ch.ids.len == 0) {
+                _ = u.checkBox(.of("choice", i), rect(r.x, top, r.w, bh), ch.label, &ch.checked);
+            } else {
+                const label = @min(@divTrunc(r.w, 2), @max(84, u.textWidth(null, ch.label) + 18));
+                u.label(rect(r.x, top, label, bh), ch.label, .{});
+                _ = try u.popUp(.of("choice", i), rect(r.x + label, top, r.w - label, bh), &ch.selected, .{ .items = ch.labels });
+            }
+        }
+    }
+    const hint = if (changed) "Press Go to open this location." else if (o.multiple) "Ctrl-click to add items, Shift-click to select a range." else if (o.directory) "Select a folder or use the current folder." else "";
+    u.label(rect(12, bottom - step, w - 24, bh), if (d.message.len > 0) d.message else hint, .{ .color = if (d.message.len > 0) .hex(0xa12424) else pal.secondary });
+    if (o.mode == .open) _ = u.checkBox(.of("write", 0), rect(14, bottom, 148, bh), "Allow writing", &o.writable);
+    if ((o.mode != .open or o.directory) and u.button(.of("new", 0), rect(if (o.mode == .open) 158 else 14, bottom, 108, bh), "New Folder…", .{})) {
+        d.creating = true;
+        d.message = "";
+        try d.new_folder.setText(gpa, "");
+        u.focus = .of("folder-name", 0);
+        u.changed = true;
+        return .none;
+    }
+    const label = if (!o.directory and d.selectedFolder() != null) "Open" else o.accept;
+    const bw = @min(w - (if (o.mode == .open and o.directory) @as(i32, 386) else 312), u.buttonWidth(label, 92));
+    if (u.button(.of("cancel", 0), rect(w - bw - 114, bottom, 92, bh), "Cancel", .{})) return .cancel;
+    const enabled = !changed and (o.directory or d.selected_count != 0 or (o.mode == .save and d.name.text.items.len != 0));
+    if (u.button(.of("accept", 0), rect(w - bw - 14, bottom, bw, bh), label, .{ .default = true, .enabled = enabled }) or (key == .enter and !changed)) return .accept;
+    return .none;
+}
+
+pub fn drawRow(d: *Dialog, u: *ui.Context, row: ui.Context.Row) void {
+    const entry = d.folder.entries[row.index];
+    const p = u.theme.palette;
+    const r = row.rect;
+    if (entry.selected != row.selected) u.fill(r, if (entry.selected) p.selection else p.white);
+    const y = @divTrunc(r.h - 14, 2);
+    if (entry.dir) {
+        u.fill(rect(7, y, 8, 4), p.accent_bottom);
+        u.fill(rect(7, y + 2, 17, 12), p.accent_bottom);
+        u.fill(rect(8, y + 4, 15, 9), p.accent_top);
+    } else {
+        u.fill(rect(9, y, 12, 14), p.outline);
+        u.fill(rect(10, y + 1, 10, 12), p.white);
+        for (0..3) |i| u.fill(rect(12, y + 4 + 3 * @as(i32, @intCast(i)), 6, 1), p.outline);
+    }
+    u.label(r.cutLeft(28), entry.name, .{});
+}
