@@ -20,6 +20,7 @@ def check(home, with_mailer):
     # Hide both system and user mailers, including for the no-handler case.
     env = dict(HOME=str(home), PATH=os.environ['PATH'], G_DEBUG='fatal-warnings',
                DBUS_SESSION_BUS_ADDRESS=os.environ['DBUS_SESSION_BUS_ADDRESS'],
+               XDG_ACTIVATION_TOKEN='stale-backend-token',
                XDG_DATA_HOME=str(home), XDG_DATA_DIRS=str(home / 'empty'),
                XDG_CONFIG_HOME=str(home), XDG_CONFIG_DIRS=str(home / 'empty'))
     if with_mailer:
@@ -41,12 +42,12 @@ MimeType=x-scheme-handler/mailto;
         (home / 'mimeapps.list').write_text(
             '[Default Applications]\nx-scheme-handler/mailto=mock.desktop;\n')
 
-    def compose(**options):
+    def compose(valid=True, **options):
         values = {k: GLib.Variant('as' if isinstance(v, list) else 's', v)
                   for k, v in options.items()}
         reply = proxy.ComposeEmail('(ossa{sv})', path + '/request/test', '', '', values)
-        assert reply == (0 if with_mailer else 2, {}), reply
-        if not with_mailer:
+        assert reply == (0 if with_mailer and valid else 2, {}), reply
+        if not with_mailer or not valid:
             return
         result = home / 'result'
         deadline = time.monotonic() + 5
@@ -65,7 +66,8 @@ MimeType=x-scheme-handler/mailto;
             if options.get(key):
                 expected[key] = [','.join(options[key])]
         if options.get('attachments'):
-            expected['attachment'] = options['attachments']
+            expected['attachment'] = [GLib.filename_to_uri(file) if file.startswith('/') else file
+                                      for file in options['attachments']]
         assert parse_qs(parts.query, keep_blank_values=True, strict_parsing=True) == expected, uri
 
     with subprocess.Popen([sys.argv[1]], env=env) as backend:
@@ -79,6 +81,10 @@ MimeType=x-scheme-handler/mailto;
                         subject='Café &bcc=other@example.org', body='line\n"$HOME" # % +',
                         attachments=['/tmp/a &b#c', 'file:///tmp/a%20b'], activation_token='test')
                 compose(addresses=['solo@example.org'], cc=[], bcc=[])
+                compose(address='solo@example.org', attachments=['/tmp/a%20b?+é', 'file:///tmp/a&b'])
+                compose(valid=False, subject='Test\r\nBcc: other@example.org')
+                compose(valid=False, cc=['a@example.org\nBcc: other@example.org'])
+                compose(valid=False, attachments=['relative.txt'])
             compose()
         finally:
             backend.terminate()
