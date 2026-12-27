@@ -3,6 +3,7 @@
 #include "xdg-dialog-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 #include <fnmatch.h>
+#include <locale.h>
 #include <glib/gstdio.h>
 #include <gio/gdesktopappinfo.h>
 #include "portal.h"
