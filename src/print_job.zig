@@ -125,29 +125,55 @@ pub fn start(d: *Dialog, phase: Phase) !void {
             const sides: String = if (std.mem.eql(u8, duplex, "vertical")) "sides=two-sided-long-edge" else if (std.mem.eql(u8, duplex, "horizontal")) "sides=two-sided-short-edge" else "sides=one-sided";
             const colour: String = if (std.mem.eql(u8, str(s, "use-color"), "false")) "print-color-mode=monochrome" else "print-color-mode=color";
             const format = str(s, "paper-format");
-            const paper = try std.fmt.allocPrintSentinel(a, "media={s}", .{format[(std.mem.indexOfScalar(u8, format, '_') orelse return error.InvalidPaper) + 1 ..]}, 0);
+            // confirm() normalizes these dimensions. Never pass a caller's
+            // paper name to lp: each -o argument can contain multiple options.
+            const paper = if (std.mem.startsWith(u8, format, "custom-"))
+                try std.fmt.allocPrintSentinel(a, "media=Custom.{s}x{s}mm", .{ str(s, "paper-width"), str(s, "paper-height") }, 0)
+            else
+                try std.fmt.allocPrintSentinel(a, "media={s}", .{format[(std.mem.indexOfScalar(u8, format, '_') orelse return error.InvalidPaper) + 1 ..]}, 0);
             const orientation = str(s, "orientation");
             const rotation: String = if (std.mem.eql(u8, orientation, "landscape")) "orientation-requested=4" else if (std.mem.eql(u8, orientation, "reverse_landscape")) "orientation-requested=5" else if (std.mem.eql(u8, orientation, "reverse_portrait")) "orientation-requested=6" else "orientation-requested=3";
             const pages = str(s, "page-ranges");
-            const args = try a.alloc(?String, 21);
-            const fixed = [_]?String{ "lp", "-d", str(s, "printer").ptr, "-t", d.title.ptr, "-n", str(s, "n-copies").ptr, "-o", sides, "-o", colour, "-o", paper.ptr, "-o", rotation };
-            @memcpy(args[0..fixed.len], &fixed);
-            var n = fixed.len;
-            if (pages.len != 0) {
-                args[n] = "-P";
-                args[n + 1] = (try ranges(a, pages, true)).ptr;
-                n += 2;
-            }
-            args[n] = "--";
-            args[n + 1] = d.temp;
-            args[n + 2] = null;
-            break :blk args;
+            var args: std.ArrayList(?String) = .empty;
+            try args.appendSlice(a, &.{ "lp", "-d", str(s, "printer").ptr, "-t", d.title.ptr, "-n", str(s, "n-copies").ptr, "-o", sides, "-o", colour, "-o", paper.ptr, "-o", rotation });
+            if (pages.len != 0) try args.appendSlice(a, &.{ "-P", (try ranges(a, pages, true)).ptr });
+            try queueOptions(a, &args, s);
+            try args.appendSlice(a, &.{ "--", d.temp, null });
+            break :blk args.items;
         },
     };
     const proc = c.g_subprocess_launcher_spawnv(launcher, @ptrCast(argv.ptr), null) orelse return error.Launch;
     p.* = .{ .dialog = d, .phase = phase, .process = proc };
     d.pending = p;
     c.g_subprocess_communicate_async(proc, null, null, @ptrCast(&Pending.done), p);
+}
+
+fn queueOptions(a: std.mem.Allocator, args: *std.ArrayList(?String), s: Variant) !void {
+    const choices = [_]struct { key: String, values: []const []const u8, options: []const String }{
+        .{ .key = "collate", .values = &.{ "true", "false" }, .options = &.{ "Collate=True", "Collate=False" } },
+        .{ .key = "reverse", .values = &.{ "true", "false" }, .options = &.{ "outputorder=reverse", "outputorder=normal" } },
+        .{ .key = "quality", .values = &.{ "draft", "low", "normal", "high" }, .options = &.{ "print-quality=3", "print-quality=3", "print-quality=4", "print-quality=5" } },
+        .{ .key = "page-set", .values = &.{ "odd", "even", "all" }, .options = &.{ "page-set=odd", "page-set=even", "page-set=all" } },
+    };
+    for (choices) |choice| {
+        const value = str(s, choice.key);
+        for (choice.values, choice.options) |v, option| {
+            if (std.mem.eql(u8, value, v)) try args.appendSlice(a, &.{ "-o", option });
+        }
+    }
+    for ([_]String{ "default-source", "media-type", "output-bin", "finishings", "number-up", "number-up-layout" }) |key| {
+        const value = str(s, key);
+        if (value.len == 0 or value.len > 255 or std.mem.indexOfNone(u8, value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != null) continue;
+        const option = if (c.g_strcmp0(key, "default-source") == 0) "media-source" else std.mem.span(key);
+        try args.appendSlice(a, &.{ "-o", (try std.fmt.allocPrintSentinel(a, "{s}={s}", .{ option, value }, 0)).ptr });
+    }
+    const dpi = std.fmt.parseInt(u16, str(s, "resolution"), 10) catch 0;
+    const x = std.fmt.parseInt(u16, str(s, "resolution-x"), 10) catch dpi;
+    const y = std.fmt.parseInt(u16, str(s, "resolution-y"), 10) catch dpi;
+    if (x > 0 and y > 0) {
+        const resolution = if (x == y) try std.fmt.allocPrintSentinel(a, "printer-resolution={d}dpi", .{x}, 0) else try std.fmt.allocPrintSentinel(a, "printer-resolution={d}x{d}dpi", .{ x, y }, 0);
+        try args.appendSlice(a, &.{ "-o", resolution.ptr });
+    }
 }
 
 // The portal numbers pages from zero; both the dialog and CUPS start at one.

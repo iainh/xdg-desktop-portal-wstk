@@ -222,17 +222,29 @@ def check_print():
             GLib.MainContext.default().iteration(True)
         return bus.call_with_unix_fd_list_finish(pending.pop())[0].unpack()
 
-    def prepare(**options):
-        pending = request('PreparePrint', **options)
+    def prepare(setup=None, **options):
+        if setup is None:
+            pending = request('PreparePrint', **options)
+        else:
+            settings = {k: variant('s', v) for k, v in options.pop('settings').items()}
+            page = {k: variant('s' if isinstance(v, str) else 'd', v) for k, v in setup.items()}
+            args = variant('(osssa{sv}a{sv}a{sv})', (handle, 'test', '', 'Print notes', settings, page, options))
+            pending = []
+            bus.call(service, desktop, 'org.freedesktop.impl.portal.Print', 'PreparePrint',
+                     args, None, 0, 5000, None, lambda conn, res: pending.append(res))
+            time.sleep(0.25)
         ctl('key', 'Return')
         code, data = result(pending)
         assert code == 0 and data['token']
         return data
 
     output = Path.home() / 'Notes.ps'
-    data = prepare(settings={'output-basename': 'Notes', 'output-uri': source.as_uri()},
+    data = prepare(settings={'output-basename': 'Notes', 'output-uri': source.as_uri(),
+                             'print-pages': 'ranges', 'page-ranges': '0-2', 'n-copies': '2'},
                    supported_output_file_formats=variant('as', ['ps']))
     assert data['settings']['output-uri'] == output.as_uri()
+    assert data['settings']['print-pages'] == 'ranges' and data['settings']['page-ranges'] == '0-2'
+    assert data['settings']['n-copies'] == '2'
     assert data['page-setup']['Width'] == 210
     token = data['token']
     for app in ['other', 'test']:
@@ -261,6 +273,34 @@ def check_print():
     for flag, value in [('-d', 'Office'), ('-n', '3'), ('-P', '1,3-5')]:
         assert args[args.index(flag) + 1] == value
     assert 'orientation-requested=5' in args and 'sides=two-sided-long-edge' in args
+
+    page = {'Name': 'Card', 'DisplayName': 'Postcard', 'Width': 105.5, 'Height': 148.0,
+            'MarginTop': 0.0, 'MarginBottom': 4.5, 'Orientation': 'reverse-portrait'}
+    data = prepare(setup=page, settings={
+        'printer': 'Office', 'paper-format': 'na_letter', 'orientation': 'landscape',
+        'print-pages': 'selection', 'page-ranges': '1-3', 'page-set': 'odd', 'collate': 'true',
+        'reverse': 'true', 'number-up': '4', 'number-up-layout': 'btrl', 'quality': 'high',
+        'resolution': '300', 'resolution-x': '600', 'resolution-y': '1200', 'use-color': 'false',
+        'default-source': 'tray-2', 'media-type': 'cardstock', 'output-bin': 'top copies=999',
+        'finishings': '3', 'duplex': 'horizontal', 'scale': '90', 'output-uri': source.as_uri()})
+    assert page.items() <= data['page-setup'].items()
+    settings = data['settings']
+    assert settings['paper-format'] == 'custom-Card' and settings['paper-width'] == '105.5'
+    assert settings['paper-height'] == '148' and settings['orientation'] == 'reverse_portrait'
+    assert settings['print-pages'] == 'selection' and settings['scale'] == '90' and 'output-uri' not in settings
+    assert finish(submit(data['token'])) == (0, {})
+    args = (Path.home() / 'args').read_text().splitlines()
+    assert '-P' not in args and not any('copies=999' in arg for arg in args)
+    assert {'media=Custom.105.5x148mm', 'orientation-requested=6', 'page-set=odd', 'Collate=True',
+            'outputorder=reverse', 'number-up=4', 'number-up-layout=btrl', 'print-quality=5',
+            'printer-resolution=600x1200dpi', 'media-source=tray-2', 'media-type=cardstock',
+            'finishings=3', 'print-color-mode=monochrome', 'sides=two-sided-short-edge'} <= set(args)
+
+    data = prepare(settings=settings)
+    assert data['page-setup']['Name'] == 'Card' and data['page-setup']['Width'] == 105.5
+    data = prepare(settings=settings, setup={'PPDName': 'Legal', 'Width': 215.9, 'Height': 355.6})
+    assert data['page-setup']['PPDName'] == 'Legal' and data['settings']['paper-format'] == 'na_legal'
+    assert 'paper-width' not in data['settings'] and 'paper-height' not in data['settings']
 
 
 tools = Path.home() / 'bin'

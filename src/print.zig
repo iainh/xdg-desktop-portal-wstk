@@ -14,10 +14,26 @@ const String = [*:0]const u8;
 const str = Options.string;
 const eql = std.mem.eql;
 const file = "Print to File";
-const papers = [_][:0]const u8{ "iso_a4", "na_letter", "na_legal", "iso_a3", "iso_a5" };
-const labels = [_][:0]const u8{ "A4", "Letter", "Legal", "A3", "A5" };
-const widths = [_]f64{ 210, 215.9, 215.9, 297, 148 };
-const heights = [_]f64{ 297, 279.4, 355.6, 420, 210 };
+const Paper = struct {
+    name: [:0]const u8,
+    ppd: [:0]const u8 = "",
+    label: [:0]const u8,
+    width: f64,
+    height: f64,
+};
+const papers = [_]Paper{
+    .{ .name = "iso_a4", .ppd = "A4", .label = "A4", .width = 210, .height = 297 },
+    .{ .name = "na_letter", .ppd = "Letter", .label = "Letter", .width = 215.9, .height = 279.4 },
+    .{ .name = "na_legal", .ppd = "Legal", .label = "Legal", .width = 215.9, .height = 355.6 },
+    .{ .name = "iso_a3", .ppd = "A3", .label = "A3", .width = 297, .height = 420 },
+    .{ .name = "iso_a5", .ppd = "A5", .label = "A5", .width = 148, .height = 210 },
+};
+const labels = blk: {
+    var items: [papers.len + 1][]const u8 = undefined;
+    for (papers, 0..) |p, i| items[i] = p.label;
+    items[papers.len] = "";
+    break :blk items;
+};
 const sides = [_][:0]const u8{ "simplex", "vertical", "horizontal" };
 const orientations = [_][:0]const u8{ "portrait", "landscape", "reverse_portrait", "reverse_landscape" };
 const setup_orientations = [_][:0]const u8{ "portrait", "landscape", "reverse-portrait", "reverse-landscape" };
@@ -73,6 +89,8 @@ printer: usize = 0,
 formats: []const []const u8 = &.{ "pdf", "ps", "svg" },
 format: usize = 0,
 paper: usize = 0,
+paper_labels: [labels.len][]const u8 = labels,
+custom: ?Paper = null,
 orientation: usize = 0,
 duplex: usize = 0,
 colour: usize = 0,
@@ -121,6 +139,37 @@ pub fn init(d: *Dialog, r: *Chooser.Request, config: ui.FontConfig, accent: ui.P
     d.window.?.setMinSize(460, height);
 }
 
+// GtkPageSetup serializes standard sizes by PPDName and custom sizes by Name.
+// GtkPrintSettings instead prefixes a custom name with "custom-".
+fn loadPaper(d: *Dialog, s: Variant, setup: bool) !void {
+    const a = d.request.arena.allocator();
+    const ppd = if (setup) str(s, "PPDName") else "";
+    const format = str(s, if (setup) "Name" else "paper-format");
+    for (papers, 0..) |p, i| {
+        if (if (ppd.len != 0) eql(u8, ppd, p.ppd) else eql(u8, format, p.name)) {
+            d.paper = i;
+            d.custom = null;
+            return;
+        }
+    }
+    var width: f64 = 0;
+    var height: f64 = 0;
+    if (setup) {
+        _ = c.g_variant_lookup(s, "Width", "d", &width);
+        _ = c.g_variant_lookup(s, "Height", "d", &height);
+    } else {
+        width = std.fmt.parseFloat(f64, str(s, "paper-width")) catch return;
+        height = std.fmt.parseFloat(f64, str(s, "paper-height")) catch return;
+    }
+    if (!(width > 0 and height > 0 and std.math.isFinite(width) and std.math.isFinite(height))) return;
+    const name = if (ppd.len != 0) try std.fmt.allocPrintSentinel(a, "ppd_{s}", .{ppd}, 0) else if (!setup and std.mem.startsWith(u8, format, "custom-")) format[7..] else format;
+    const display = if (setup) str(s, "DisplayName") else "";
+    const label = if (display.len != 0) display else try std.fmt.allocPrintSentinel(a, "{d} × {d} mm", .{ width, height }, 0);
+    d.custom = .{ .name = if (name.len == 0) "Custom" else name, .ppd = ppd, .label = label, .width = width, .height = height };
+    d.paper = papers.len;
+    d.paper_labels[d.paper] = label;
+}
+
 fn load(d: *Dialog) !void {
     const a = d.request.arena.allocator();
     if (c.g_variant_lookup_value(d.request.options, "supported_output_file_formats", @ptrCast("as"))) |formats| {
@@ -148,18 +197,19 @@ fn load(d: *Dialog) !void {
             d.duplex = i;
         };
         if (eql(u8, str(s, "use-color"), "false")) d.colour = 1;
-        if (eql(u8, str(s, "print-pages"), "ranges")) try d.pages.setText(gpa, job.ranges(a, str(s, "page-ranges"), true) catch "");
-        for (papers, 0..) |value, i| if (eql(u8, value, str(s, "paper-format"))) {
-            d.paper = i;
-        };
+        const mode = str(s, "print-pages");
+        if (eql(u8, mode, "ranges")) {
+            try d.pages.setText(gpa, job.ranges(a, str(s, "page-ranges"), true) catch "");
+        } else if (eql(u8, mode, "current") or eql(u8, mode, "selection")) {
+            try d.pages.setText(gpa, mode);
+        }
+        try d.loadPaper(s, false);
         for (orientations, 0..) |value, i| if (eql(u8, value, str(s, "orientation"))) {
             d.orientation = i;
         };
     }
     if (d.setup) |s| {
-        for (papers, 0..) |value, i| if (eql(u8, value, str(s, "Name"))) {
-            d.paper = i;
-        };
+        try d.loadPaper(s, true);
         for (setup_orientations, 0..) |value, i| if (eql(u8, value, str(s, "Orientation"))) {
             d.orientation = i;
         };
@@ -189,7 +239,11 @@ fn confirm(d: *Dialog, preview: bool) !void {
     const a = d.request.arena.allocator();
     const copies = std.fmt.parseInt(u16, d.copies.text.items, 10) catch 0;
     if (d.printer != 0 and (copies < 1 or copies > 999)) return error.InvalidCopies;
-    const pages = if (d.printer == 0) "" else job.ranges(a, d.pages.text.items, false) catch return error.InvalidPages;
+    // Only the application knows which page is current or what is selected.
+    const mode = if (d.settings) |v| str(v, "print-pages") else "";
+    const app_pages = (eql(u8, mode, "current") or eql(u8, mode, "selection")) and eql(u8, mode, d.pages.text.items);
+    const direct_file = d.printer == 0 and d.fd >= 0;
+    const pages = if (app_pages or direct_file) "" else job.ranges(a, d.pages.text.items, false) catch return error.InvalidPages;
     var s: c.GVariantDict = undefined;
     c.g_variant_dict_init(&s, d.settings);
     var building = true;
@@ -207,13 +261,23 @@ fn confirm(d: *Dialog, preview: bool) !void {
         c.g_variant_dict_insert(&s, "output-uri", "s", uri);
         c.g_variant_dict_insert(&s, "output-file-format", "s", (try a.dupeSentinel(u8, d.formats[d.format], 0)).ptr);
     }
-    c.g_variant_dict_insert(&s, "n-copies", "s", (try std.fmt.allocPrintSentinel(a, "{d}", .{if (d.printer == 0) @as(u16, 1) else copies}, 0)).ptr);
-    c.g_variant_dict_insert(&s, "print-pages", "s", @as(String, if (pages.len == 0) "all" else "ranges"));
+    c.g_variant_dict_insert(&s, "n-copies", "s", (try std.fmt.allocPrintSentinel(a, "{d}", .{if (copies < 1 or copies > 999) @as(u16, 1) else copies}, 0)).ptr);
+    if (!app_pages) c.g_variant_dict_insert(&s, "print-pages", "s", @as(String, if (pages.len == 0) "all" else "ranges"));
     c.g_variant_dict_insert(&s, "page-ranges", "s", pages.ptr);
     c.g_variant_dict_insert(&s, "use-color", "s", @as(String, if (d.colour == 0) "true" else "false"));
     c.g_variant_dict_insert(&s, "duplex", "s", sides[d.duplex].ptr);
     c.g_variant_dict_insert(&s, "orientation", "s", orientations[d.orientation].ptr);
-    c.g_variant_dict_insert(&s, "paper-format", "s", papers[d.paper].ptr);
+    const custom = d.paper == papers.len;
+    const paper = if (custom) d.custom.? else papers[d.paper];
+    if (custom) {
+        c.g_variant_dict_insert(&s, "paper-format", "s", (try std.fmt.allocPrintSentinel(a, "custom-{s}", .{paper.name}, 0)).ptr);
+        c.g_variant_dict_insert(&s, "paper-width", "s", (try std.fmt.allocPrintSentinel(a, "{d}", .{paper.width}, 0)).ptr);
+        c.g_variant_dict_insert(&s, "paper-height", "s", (try std.fmt.allocPrintSentinel(a, "{d}", .{paper.height}, 0)).ptr);
+    } else {
+        c.g_variant_dict_insert(&s, "paper-format", "s", paper.name.ptr);
+        _ = c.g_variant_dict_remove(&s, "paper-width");
+        _ = c.g_variant_dict_remove(&s, "paper-height");
+    }
     const settings = c.g_variant_ref_sink(c.g_variant_dict_end(&s)).?;
     building = false;
     if (d.settings) |old| c.g_variant_unref(old);
@@ -223,14 +287,19 @@ fn confirm(d: *Dialog, preview: bool) !void {
     const token = try job.remember(d, settings, preview);
     var setup: c.GVariantDict = undefined;
     c.g_variant_dict_init(&setup, d.setup);
+    _ = c.g_variant_dict_remove(&setup, "Name");
     _ = c.g_variant_dict_remove(&setup, "PPDName");
-    c.g_variant_dict_insert(&setup, "Name", "s", papers[d.paper].ptr);
-    c.g_variant_dict_insert(&setup, "DisplayName", "s", labels[d.paper].ptr);
-    c.g_variant_dict_insert(&setup, "Width", "d", widths[d.paper]);
-    c.g_variant_dict_insert(&setup, "Height", "d", heights[d.paper]);
+    if (paper.ppd.len > 0) c.g_variant_dict_insert(&setup, "PPDName", "s", paper.ppd.ptr) else c.g_variant_dict_insert(&setup, "Name", "s", paper.name.ptr);
+    c.g_variant_dict_insert(&setup, "DisplayName", "s", paper.label.ptr);
+    c.g_variant_dict_insert(&setup, "Width", "d", paper.width);
+    c.g_variant_dict_insert(&setup, "Height", "d", paper.height);
     c.g_variant_dict_insert(&setup, "Orientation", "s", setup_orientations[d.orientation].ptr);
     for ([_]String{ "MarginTop", "MarginBottom", "MarginLeft", "MarginRight" }) |k| {
-        if (c.g_variant_dict_contains(&setup, k) == 0) c.g_variant_dict_insert(&setup, k, "d", @as(f64, 6.35));
+        var margin: f64 = 0;
+        if (c.g_variant_dict_lookup(&setup, k, "d", &margin) == 0 or margin < 0 or !std.math.isFinite(margin)) {
+            const bottom = d.paper < 3 and c.g_strcmp0(k, "MarginBottom") == 0;
+            c.g_variant_dict_insert(&setup, k, "d", @as(f64, if (bottom) 14.224 else 6.35));
+        }
     }
     var dict: c.GVariantDict = undefined;
     c.g_variant_dict_init(&dict, null);
@@ -370,8 +439,8 @@ fn pass(d: *Dialog) !Action {
     } else if (!busy or d.pending.?.phase == .discover) {
         const save = d.printer == 0;
         const direct = save and d.fd >= 0;
-        const rows = [_][]const u8{ "Destination", if (direct) "Save as" else if (save) "Format" else "Copies", if (save) "Save as" else "Pages", "Paper", "Orientation", "Colour", "Sides" };
-        const count: usize = if (direct) 2 else if (save) 5 else rows.len;
+        const rows = [_][]const u8{ "Destination", if (direct) "Save as" else if (save) "Format" else "Copies", if (save) "Save as" else "Pages", "Paper", "Orientation", if (save) "Pages" else "Colour", "Sides" };
+        const count: usize = if (direct) 2 else if (save) 6 else rows.len;
         if (key == .tab) {
             var index: usize = 0;
             for (0..count) |i| if (u.focus == ui.Id.of("row", i)) {
@@ -405,9 +474,13 @@ fn pass(d: *Dialog) !Action {
                 2 => {
                     _ = try u.textField(id, if (save) &d.path else &d.pages, r, .{});
                 },
-                3 => _ = try u.popUp(id, r, &d.paper, .{ .items = &labels }),
+                3 => _ = try u.popUp(id, r, &d.paper, .{ .items = if (d.custom != null) &d.paper_labels else labels[0..papers.len] }),
                 4 => _ = try u.popUp(id, r, &d.orientation, .{ .items = &.{ "Portrait", "Landscape", "Reverse portrait", "Reverse landscape" } }),
-                5 => _ = try u.popUp(id, r, &d.colour, .{ .items = &.{ "Colour", "Monochrome" } }),
+                5 => if (save) {
+                    _ = try u.textField(id, &d.pages, r, .{});
+                } else {
+                    _ = try u.popUp(id, r, &d.colour, .{ .items = &.{ "Colour", "Monochrome" } });
+                },
                 6 => _ = try u.popUp(id, r, &d.duplex, .{ .items = &.{ "One-sided", "Two-sided, long edge", "Two-sided, short edge" } }),
                 else => unreachable,
             }
