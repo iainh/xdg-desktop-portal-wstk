@@ -46,6 +46,11 @@ AppCenter and Discover can request a token without confirmation.
 handler. The mail client decides whether it supports attachments. The
 backend never sends mail.
 
+`org.freedesktop.impl.portal.Notification` forwards notifications, icons,
+updates and withdrawals to WayStep's `org.freedesktop.Notifications` service.
+It routes button actions and activation tokens back to the application.
+WayStep displays plain text and doesn't advertise sound or markup support.
+
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
 palette as WSTK controls. It emits `SettingChanged` when the accent changes.
@@ -55,7 +60,7 @@ export GNOME-specific settings.
 Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
 need implementations before WSTK can replace it:
 
-- Notification and Inhibit for desktop services
+- Inhibit for session management
 - Print for print settings, preview and printing
 
 ScreenCast, Screenshot and Secret use separate backends in WayStep.
@@ -75,7 +80,7 @@ zig build test-ui
 
 Add `--fork=../wstk` to use a sibling checkout instead of the pinned
 release. Both test commands use a private session bus and temporary
-WayStep defaults. `test` checks Settings and Email without a display. `test-ui` runs
+WayStep defaults. `test` checks desktop services without a display. `test-ui` runs
 the portal dialogs in a headless compositor and needs `waystep`
 and `waystepctl` on `PATH`.
 
@@ -98,6 +103,7 @@ org.freedesktop.impl.portal.Access=wstk
 org.freedesktop.impl.portal.Account=wstk
 org.freedesktop.impl.portal.Email=wstk
 org.freedesktop.impl.portal.DynamicLauncher=wstk
+org.freedesktop.impl.portal.Notification=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,

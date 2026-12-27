@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Request; do
+        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Notification Request; do
         \\    set -- "$@" "$dir.$iface.xml"
         \\done
         \\shift
@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&b.addInstallFile(sed.captureStdOut(.{ .basename = service }), "share/dbus-1/services/" ++ service).step);
 
     const tests = b.step("test", "Test the backend on private session buses");
-    for ([_][]const u8{ "tests/settings.py", "tests/compose.py" }) |script| {
+    for ([_][]const u8{ "tests/settings.py", "tests/compose.py", "tests/notification.py" }) |script| {
         const test_cmd = b.addSystemCommand(&.{ "dbus-run-session", "--", "python3" });
         test_cmd.addFileArg(b.path(script));
         test_cmd.addArtifactArg(exe);
