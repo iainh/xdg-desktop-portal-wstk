@@ -37,6 +37,10 @@ and picture before sharing them. It reads AccountsService when available,
 otherwise it uses your local account and `~/.face`. Edit the fields or clear
 the picture path to omit it. Edits never change your system account.
 
+`org.freedesktop.impl.portal.Email` opens a draft in the default `mailto:`
+handler. The mail client decides whether it supports attachments. The
+backend never sends mail.
+
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
 palette as WSTK controls. It emits `SettingChanged` when the accent changes.
@@ -47,7 +51,7 @@ Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
 need implementations before WSTK can replace it:
 
 - DynamicLauncher for launcher installation
-- Notification, Inhibit and Email for desktop services
+- Notification and Inhibit for desktop services
 - Print for print settings, preview and printing
 
 ScreenCast, Screenshot and Secret use separate backends in WayStep.
@@ -67,7 +71,7 @@ zig build test-ui
 
 Add `--fork=../wstk` to use a sibling checkout instead of the pinned
 release. Both test commands use a private session bus and temporary
-WayStep defaults. `test` checks Settings without a display. `test-ui` runs
+WayStep defaults. `test` checks Settings and Email without a display. `test-ui` runs
 the portal dialogs in a headless compositor and needs `waystep`
 and `waystepctl` on `PATH`.
 
@@ -88,6 +92,7 @@ org.freedesktop.impl.portal.FileChooser=wstk
 org.freedesktop.impl.portal.AppChooser=wstk
 org.freedesktop.impl.portal.Access=wstk
 org.freedesktop.impl.portal.Account=wstk
+org.freedesktop.impl.portal.Email=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,

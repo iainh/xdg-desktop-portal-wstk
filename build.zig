@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\for iface in Settings FileChooser AppChooser Access Account Request; do
+        \\for iface in Settings FileChooser AppChooser Access Account Email Request; do
         \\    set -- "$@" "$dir.$iface.xml"
         \\done
         \\shift
@@ -48,10 +48,13 @@ pub fn build(b: *std.Build) void {
     sed.addFileArg(b.path("data/" ++ service ++ ".in"));
     b.getInstallStep().dependOn(&b.addInstallFile(sed.captureStdOut(.{ .basename = service }), "share/dbus-1/services/" ++ service).step);
 
-    const test_cmd = b.addSystemCommand(&.{ "dbus-run-session", "--", "python3" });
-    test_cmd.addFileArg(b.path("tests/settings.py"));
-    test_cmd.addArtifactArg(exe);
-    b.step("test", "Test the backend on a private session bus").dependOn(&test_cmd.step);
+    const tests = b.step("test", "Test the backend on private session buses");
+    for ([_][]const u8{ "tests/settings.py", "tests/compose.py" }) |script| {
+        const test_cmd = b.addSystemCommand(&.{ "dbus-run-session", "--", "python3" });
+        test_cmd.addFileArg(b.path(script));
+        test_cmd.addArtifactArg(exe);
+        tests.dependOn(&test_cmd.step);
+    }
 
     const chooser = b.addSystemCommand(&.{ "sh", "-eu" });
     chooser.addFileArg(b.path("tests/headless.sh"));

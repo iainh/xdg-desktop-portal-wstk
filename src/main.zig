@@ -147,6 +147,9 @@ pub fn main(init: std.process.Init) !void {
     const account = try chooser.exportAccount(bus);
     defer c.g_object_unref(account);
     defer c.g_dbus_interface_skeleton_unexport(account);
+    const email = try @import("email.zig").exportPortal(bus);
+    defer c.g_object_unref(email);
+    defer c.g_dbus_interface_skeleton_unexport(email);
     const owner = c.g_bus_own_name_on_connection(bus, bus_name, c.G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, null, @ptrCast(&Loop.lost), &loop, null);
     defer c.g_bus_unown_name(owner);
     // Settings works without a display. Connect only for the first dialog.
