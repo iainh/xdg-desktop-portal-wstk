@@ -17,7 +17,10 @@ variant = GLib.Variant
 
 
 def request(method, path=handle, apps=None, **options):
-    if method == 'GetUserInformation':
+    if method == 'PrepareInstall':
+        interface = 'org.freedesktop.impl.portal.DynamicLauncher'
+        args = variant('(osssva{sv})', (path, 'org.example.Browser', '', 'Notes', options.pop('icon'), options))
+    elif method == 'GetUserInformation':
         interface = 'org.freedesktop.impl.portal.Account'
         args = variant('(ossa{sv})', (path, 'org.example.Notes', '', options))
     elif method == 'AccessDialog':
@@ -47,6 +50,27 @@ def result(pending):
 
 def ctl(*args):
     subprocess.run(['waystepctl', *args], check=True, stdout=subprocess.DEVNULL)
+
+
+def check_launcher():
+    interface = 'org.freedesktop.impl.portal.DynamicLauncher'
+    for app, code in [('org.example.Browser', 2), ('org.kde.discover', 0)]:
+        assert bus.call_sync(service, desktop, interface, 'RequestInstallToken',
+                             variant('(sa{sv})', (app, {})), None, 0, 2000, None).unpack() == (code,)
+    assert result(request('PrepareInstall', icon=variant('s', 'invalid'))) == (2, {})
+    icon = Gio.BytesIcon.new(GLib.Bytes.new(
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+        b'<rect width="64" height="64" rx="10" fill="#2675ba"/>'
+        b'<path stroke="white" stroke-width="4" d="M14 18h36M14 30h36M14 42h22"/></svg>')).serialize()
+    pending = request('PrepareInstall', icon=icon, launcher_type=variant('u', 2),
+                      target=variant('s', 'https://notes.example.org/'))
+    for key in ['Tab', 'Tab', 'n', 'Tab', 'Tab', 'Return']:
+        ctl('key', key)
+    assert result(pending) == (0, {'name': 'n', 'icon': icon.unpack()})
+    fixed = request('PrepareInstall', icon=icon, editable_name=variant('b', False))
+    for key in ['Tab', 'Tab', 'x', 'Tab', 'Return']:
+        ctl('key', key)
+    assert result(fixed) == (0, {'name': 'Notes', 'icon': icon.unpack()})
 
 
 def check_account():
@@ -171,5 +195,6 @@ with subprocess.Popen([sys.argv[1]], env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRES
         check_apps()
         check_access()
         check_account()
+        check_launcher()
     finally:
         backend.terminate()

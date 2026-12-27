@@ -37,6 +37,11 @@ and picture before sharing them. It reads AccountsService when available,
 otherwise it uses your local account and `~/.face`. Edit the fields or clear
 the picture path to omit it. Edits never change your system account.
 
+`org.freedesktop.impl.portal.DynamicLauncher` previews application and web
+launchers. You can edit the name if the caller permits it. The dialog keeps
+the supplied icon. Only GNOME Software (including its development build),
+AppCenter and Discover can request a token without confirmation.
+
 `org.freedesktop.impl.portal.Email` opens a draft in the default `mailto:`
 handler. The mail client decides whether it supports attachments. The
 backend never sends mail.
@@ -50,7 +55,6 @@ export GNOME-specific settings.
 Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
 need implementations before WSTK can replace it:
 
-- DynamicLauncher for launcher installation
 - Notification and Inhibit for desktop services
 - Print for print settings, preview and printing
 
@@ -59,7 +63,7 @@ ScreenCast, Screenshot and Secret use separate backends in WayStep.
 ## Build and test
 
 Use Zig 0.17.1, WSTK's core build dependencies, `wayland-protocols`
-with `xdg-dialog-v1`, `pkg-config`, GIO (`gio-unix-2.0`), librsvg,
+with `xdg-dialog-v1`, `pkg-config`, GIO (`gio-unix-2.0`), librsvg, libjpeg,
 `gdbus-codegen` and the D-Bus interface XML files from `xdg-desktop-portal`.
 Tests also need `dbus-run-session`, `gdbus`, Python 3 and PyGObject.
 
@@ -93,6 +97,7 @@ org.freedesktop.impl.portal.AppChooser=wstk
 org.freedesktop.impl.portal.Access=wstk
 org.freedesktop.impl.portal.Account=wstk
 org.freedesktop.impl.portal.Email=wstk
+org.freedesktop.impl.portal.DynamicLauncher=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,

@@ -65,10 +65,43 @@ pub fn exportAccount(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterface
 }
 
 fn getUser(_: *c.Account, call: *c.GDBusMethodInvocation, path: String, app: String, parent: String, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
-    self.show(call, path, std.mem.span(parent), .{ .form = std.mem.span(app) }, options) catch |err| {
+    self.show(call, path, std.mem.span(parent), .{ .form = .{ .app = std.mem.span(app) } }, options) catch |err| {
         std.log.warn("Account: {t}", .{err});
         reply(call, 2, null);
     };
+    return 1;
+}
+
+pub fn exportLauncher(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceSkeleton {
+    const launcher = c.dynamic_launcher_skeleton_new().?;
+    errdefer c.g_object_unref(launcher);
+    c.dynamic_launcher_set_version(launcher, 1);
+    c.dynamic_launcher_set_supported_launcher_types(launcher, 3);
+    _ = c.g_signal_connect_data(launcher, "handle-prepare-install", @ptrCast(&prepareInstall), self, null, 0);
+    _ = c.g_signal_connect_data(launcher, "handle-request-install-token", @ptrCast(&requestToken), self, null, 0);
+    const skeleton: *c.GDBusInterfaceSkeleton = @ptrCast(@alignCast(launcher));
+    if (c.g_dbus_interface_skeleton_export(skeleton, bus, "/org/freedesktop/portal/desktop", null) == 0) return error.ExportFailed;
+    return skeleton;
+}
+
+fn prepareInstall(_: *c.DynamicLauncher, call: *c.GDBusMethodInvocation, path: String, app: String, parent: String, name: String, icon: *c.GVariant, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
+    self.show(call, path, std.mem.span(parent), .{ .form = .{ .app = std.mem.span(app), .name = std.mem.span(name), .icon = icon } }, options) catch |err| {
+        std.log.warn("DynamicLauncher: {t}", .{err});
+        reply(call, 2, null);
+    };
+    return 1;
+}
+
+fn requestToken(obj: *c.DynamicLauncher, call: *c.GDBusMethodInvocation, app: String, _: *c.GVariant, _: *Chooser) callconv(.c) c_int {
+    // Match the software centres trusted by the GTK backend.
+    const trusted = [_][]const u8{ "org.gnome.Software", "org.gnome.SoftwareDevel", "io.elementary.appcenter", "org.kde.discover" };
+    for (trusted) |id| {
+        if (std.mem.eql(u8, std.mem.span(app), id)) {
+            c.dynamic_launcher_complete_request_install_token(obj, call, 0);
+            return 1;
+        }
+    }
+    c.dynamic_launcher_complete_request_install_token(obj, call, 2);
     return 1;
 }
 
@@ -104,7 +137,7 @@ fn handle(_: *c.FileChooser, call: *c.GDBusMethodInvocation, path: String, _: St
     return 1;
 }
 
-const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt, form: []const u8 };
+const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt, form: Form.Prompt };
 
 fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, input: Input, options: *c.GVariant) !void {
     const r = try gpa.create(Request);

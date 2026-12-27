@@ -9,6 +9,7 @@ const Form = @This();
 const gpa = std.heap.c_allocator;
 const cancel_id = ui.Id.of("cancel", 0);
 const accept_id = ui.Id.of("accept", 0);
+pub const Prompt = struct { app: []const u8, name: []const u8 = "", icon: ?*c.GVariant = null };
 
 request: *Request,
 window: *wstk.client.Surface = undefined,
@@ -18,11 +19,14 @@ reason: []const u8,
 fields: [3]ui.TextField,
 image: ?*wstk.raster.Image = null,
 top: usize = 0,
+launcher: ?*c.GVariant = null,
+editable: bool = true,
+heading: []const u8 = "Share your account information?",
 
-pub fn init(d: *Form, request: *Request, config: ui.FontConfig, accent: ui.Palette.Accent, app: []const u8) !void {
+pub fn init(d: *Form, request: *Request, config: ui.FontConfig, accent: ui.Palette.Accent, prompt: Prompt) !void {
     const a = request.arena.allocator();
     const display = request.chooser.display.?;
-    const id = try a.dupe(u8, if (app.len == 0) "An application" else app);
+    const id = try a.dupe(u8, if (prompt.app.len == 0) "An application" else prompt.app);
     const u = try ui.Context.init(gpa, &request.chooser.fonts.?, config);
     var field = ui.TextField.init(u.theme.fonts.normal, .{ .h = u.theme.metrics.field_height });
     field.editing = .standard;
@@ -31,11 +35,32 @@ pub fn init(d: *Form, request: *Request, config: ui.FontConfig, accent: ui.Palet
     d.u.theme.palette = .withAccent(accent);
     d.u.clipboard = .{ .ctx = display, .set = files.copy, .request = files.paste };
     d.u.focus = cancel_id;
-    try d.account();
+    if (prompt.icon) |icon| {
+        var kind: u32 = 1;
+        _ = c.g_variant_lookup(request.options, "launcher_type", "u", &kind);
+        d.reason = if (kind == 2) Options.string(request.options, "target") else "";
+        if (kind != 1 and (kind != 2 or d.reason.len == 0)) return error.InvalidLauncher;
+        d.heading = if (kind == 2) "Install this web application?" else "Install this application launcher?";
+        d.editable = Options.boolean(request.options, "editable_name", true);
+        try d.fields[0].setText(gpa, prompt.name);
+        // Decode only serialized bytes. A file icon would let the caller probe local files.
+        const serialized = c.g_variant_get_variant(icon);
+        defer c.g_variant_unref(serialized);
+        if (c.g_variant_is_of_type(serialized, @ptrCast("(sv)")) == 0) return error.InvalidIcon;
+        var tag: [*:0]const u8 = undefined;
+        var data: *c.GVariant = undefined;
+        c.g_variant_get(serialized, "(&sv)", &tag, &data);
+        defer c.g_variant_unref(data);
+        if (!std.mem.eql(u8, std.mem.span(tag), "bytes") or c.g_variant_is_of_type(data, @ptrCast("ay")) == 0) return error.InvalidIcon;
+        var len: usize = 0;
+        const bytes: [*]const u8 = @ptrCast(c.g_variant_get_fixed_array(data, &len, 1) orelse return error.InvalidIcon);
+        d.image = try wstk.raster.decodeImage(gpa, bytes[0..len], .{ .svg_size = 64 });
+        d.launcher = c.g_variant_ref(icon);
+    } else try d.account();
     const handler: wstk.client.Handler = .{ .ctx = d, .ui = &d.u, .paint = paint, .input = input, .close = cancel };
     const width = std.math.clamp(u.textWidth(null, d.fields[2].text.items) + 144, 480, 680);
     const height = @min(200, d.header(.{ .w = width - 32 }, false)) + d.controlsHeight();
-    d.window = try display.window(handler, "Account Information", "xdg-desktop-portal-wstk", width, height);
+    d.window = try display.window(handler, if (d.launcher != null) "Install Launcher" else "Account Information", "xdg-desktop-portal-wstk", width, height);
     d.window.setMinSize(380, 64 + d.controlsHeight());
 }
 
@@ -79,6 +104,7 @@ fn updateImage(d: *Form) void {
 }
 
 fn release(d: *Form) void {
+    if (d.launcher) |icon| c.g_variant_unref(icon);
     if (d.image) |img| img.release();
     for (&d.fields) |*f| f.deinit(gpa);
     d.u.deinit();
@@ -97,7 +123,7 @@ fn header(d: *Form, area: ui.Rect, draw: bool) i32 {
         r.x += 68;
         r.w -= 68;
     }
-    for ([_][]const u8{ "Share your account information?", d.app, d.reason }, 0..) |text, i| {
+    for ([_][]const u8{ d.heading, d.app, d.reason }, 0..) |text, i| {
         if (text.len == 0) continue;
         const font = switch (i) {
             0 => u.theme.fonts.bold,
@@ -112,7 +138,8 @@ fn header(d: *Form, area: ui.Rect, draw: bool) i32 {
 }
 
 fn controlsHeight(d: *Form) i32 {
-    return 16 + 12 + 3 * (d.u.theme.metrics.field_height + 8) + 30 + d.u.theme.metrics.button_height + 16;
+    const count: i32 = if (d.launcher != null) 1 else 3;
+    return 16 + 12 + count * (d.u.theme.metrics.field_height + 8) + 30 + d.u.theme.metrics.button_height + 16;
 }
 
 const Action = enum { none, cancel, accept };
@@ -131,18 +158,21 @@ fn pass(d: *Form) !Action {
     _ = d.header(scroll.content, true);
     u.endScroll(scroll);
     var y = area.y + area.h + 12;
-    for ([_][]const u8{ "User ID", "Full name", "Picture" }, 0..) |label, i| {
+    const installing = d.launcher != null;
+    const labels: []const []const u8 = if (installing) &.{"Name"} else &.{ "User ID", "Full name", "Picture" };
+    for (labels, 0..) |label, i| {
         u.label(.{ .x = 12, .y = y, .w = 90, .h = fh }, label, .{});
-        const edit = try u.textField(.of("field", i), &d.fields[i], .{ .x = 106, .y = y, .w = w - 122, .h = fh }, .{ .placeholder = if (i == 2) "Optional image path" else null });
+        const edit = try u.textField(.of("field", i), &d.fields[i], .{ .x = 106, .y = y, .w = w - 122, .h = fh }, .{ .enabled = d.editable, .placeholder = if (i == 2) "Optional image path" else null });
         if (i == 2 and edit == .edited) d.updateImage();
         y += fh + 8;
     }
-    const valid = d.fields[2].text.items.len == 0 or d.image != null;
-    u.label(.{ .x = 12, .y = y, .w = w - 24, .h = 22 }, if (valid) "Edits apply only to this request." else "Enter a valid image path or clear the field.", .{ .color = u.theme.palette.secondary });
+    const valid = if (installing) std.mem.trim(u8, d.fields[0].text.items, " \t\r\n").len != 0 else d.fields[2].text.items.len == 0 or d.image != null;
+    const hint = if (installing) (if (valid) "The launcher will appear in your applications menu." else "Enter a launcher name.") else if (valid) "Edits apply only to this request." else "Enter a valid image path or clear the field.";
+    u.label(.{ .x = 12, .y = y, .w = w - 24, .h = 22 }, hint, .{ .color = u.theme.palette.secondary });
     y = h - 16 - bh;
     const enter = u.event == .key and u.event.key.key == .enter;
     if (u.button(cancel_id, .{ .x = w - 218, .y = y, .w = 96, .h = bh }, "Cancel", .{ .default = u.focus == cancel_id }) or (enter and u.focus == cancel_id)) return .cancel;
-    if (u.button(accept_id, .{ .x = w - 112, .y = y, .w = 96, .h = bh }, "Share", .{ .default = u.focus == accept_id, .enabled = valid }) or (enter and u.focus == accept_id and valid)) return .accept;
+    if (u.button(accept_id, .{ .x = w - 112, .y = y, .w = 96, .h = bh }, if (installing) "Install" else "Share", .{ .default = u.focus == accept_id, .enabled = valid }) or (enter and u.focus == accept_id and valid)) return .accept;
     return .none;
 }
 
@@ -165,8 +195,10 @@ fn input(ctx: *anyopaque, ev: wstk.client.Input) void {
     const event = wstk.client.uiEvent(&d.u, ev) orelse return;
     if (event == .key and event.key.key == .escape) return cancel(ctx);
     if (event == .key and event.key.key == .tab) {
-        const order = [_]ui.Id{ cancel_id, accept_id, .of("field", 0), .of("field", 1), .of("field", 2) };
-        const pos = std.mem.indexOfScalar(ui.Id, &order, d.u.focus orelse cancel_id) orelse 0;
+        const all = [_]ui.Id{ cancel_id, accept_id, .of("field", 0), .of("field", 1), .of("field", 2) };
+        const count: usize = if (!d.editable) 2 else if (d.launcher != null) 3 else all.len;
+        const order = all[0..count];
+        const pos = std.mem.indexOfScalar(ui.Id, order, d.u.focus orelse cancel_id) orelse 0;
         const next = (pos + (if (event.key.mods.shift) @as(usize, order.len - 1) else 1)) % order.len;
         d.u.focus = order[next];
         if (next >= 2) d.fields[next - 2].select(0, d.fields[next - 2].text.items.len);
@@ -188,7 +220,11 @@ fn submit(d: *Form) !void {
     var dict: c.GVariantBuilder = undefined;
     c.g_variant_builder_init(&dict, @ptrCast("a{sv}"));
     errdefer c.g_variant_builder_clear(&dict);
-    for ([_][*:0]const u8{ "id", "name", "image" }, d.fields) |key, f| {
+    if (d.launcher) |icon| {
+        const name = try a.dupeSentinel(u8, d.fields[0].text.items, 0);
+        c.g_variant_builder_add(&dict, "{sv}", "name", c.g_variant_new_string(name.ptr));
+        c.g_variant_builder_add(&dict, "{sv}", "icon", icon);
+    } else for ([_][*:0]const u8{ "id", "name", "image" }, d.fields) |key, f| {
         const text = try a.dupeSentinel(u8, f.text.items, 0);
         const uri = if (std.mem.eql(u8, std.mem.span(key), "image") and text.len != 0) c.g_filename_to_uri(text.ptr, null, null) else null;
         defer c.g_free(uri);

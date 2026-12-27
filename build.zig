@@ -4,13 +4,13 @@ const wstk_build = @import("wstk");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize, .svg = true });
+    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize, .svg = true, .jpeg = true });
 
     const generate = b.addSystemCommand(&.{
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\for iface in Settings FileChooser AppChooser Access Account Email Request; do
+        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Request; do
         \\    set -- "$@" "$dir.$iface.xml"
         \\done
         \\shift
