@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Notification Request; do
+        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Notification Inhibit Session Request; do
         \\    set -- "$@" "$dir.$iface.xml"
         \\done
         \\shift
@@ -20,10 +20,13 @@ pub fn build(b: *std.Build) void {
     });
     const generated = generate.addOutputDirectoryArg("dbus");
     const wp = std.mem.trimEnd(u8, b.run(&.{ "pkg-config", "--variable=pkgdatadir", "wayland-protocols" }), "\n");
-    const dialog = wstk_build.clientProtocols(b, &.{.{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/xdg-dialog/xdg-dialog-v1.xml" }) }, "xdg-dialog-v1" }});
+    const protocols = wstk_build.clientProtocols(b, &.{
+        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/xdg-dialog/xdg-dialog-v1.xml" }) }, "xdg-dialog-v1" },
+        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml" }) }, "idle-inhibit-unstable-v1" },
+    });
     const tc = b.addTranslateC(.{ .root_source_file = b.path("src/c.h"), .target = target, .optimize = optimize });
     wstk_build.addIncludes(wstk, tc);
-    tc.addIncludePath(dialog.include);
+    tc.addIncludePath(protocols.include);
     tc.addIncludePath(generated);
     tc.linkSystemLibrary("gio-unix-2.0", .{});
     const c = tc.createModule();
@@ -37,7 +40,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "c", .module = c }, .{ .name = "wstk", .module = toolkit } },
     });
     mod.linkSystemLibrary("gio-unix-2.0", .{});
-    mod.addCSourceFile(.{ .file = dialog.glue[0] });
+    for (protocols.glue) |file| mod.addCSourceFile(.{ .file = file });
     mod.addCSourceFile(.{ .file = generated.path(b, "portal.c") });
     const exe = b.addExecutable(.{ .name = "xdg-desktop-portal-wstk", .root_module = mod });
     b.installArtifact(exe);
@@ -49,7 +52,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&b.addInstallFile(sed.captureStdOut(.{ .basename = service }), "share/dbus-1/services/" ++ service).step);
 
     const tests = b.step("test", "Test the backend on private session buses");
-    for ([_][]const u8{ "tests/settings.py", "tests/compose.py", "tests/notification.py" }) |script| {
+    for ([_][]const u8{ "tests/settings.py", "tests/compose.py", "tests/notification.py", "tests/inhibit.py" }) |script| {
         const test_cmd = b.addSystemCommand(&.{ "dbus-run-session", "--", "python3" });
         test_cmd.addFileArg(b.path(script));
         test_cmd.addArtifactArg(exe);

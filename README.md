@@ -51,17 +51,19 @@ updates and withdrawals to WayStep's `org.freedesktop.Notifications` service.
 It routes button actions and activation tokens back to the application.
 WayStep displays plain text and doesn't advertise sound or markup support.
 
+`org.freedesktop.impl.portal.Inhibit` holds WayStep idle inhibitors and
+uses logind for suspend and shutdown monitoring. Logout, user switching
+and end-session queries require a compatible GNOME session manager.
+Without a ScreenSaver service, monitors report the screensaver as inactive.
+Closing a request or disconnecting releases its inhibitors.
+
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
 palette as WSTK controls. It emits `SettingChanged` when the accent changes.
 `color-scheme` and `contrast` report no preference. The backend doesn't
 export GNOME-specific settings.
 
-Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
-need implementations before WSTK can replace it:
-
-- Inhibit for session management
-- Print for print settings, preview and printing
+Keep `xdg-desktop-portal-gtk` installed for Print for now.
 
 ScreenCast, Screenshot and Secret use separate backends in WayStep.
 
@@ -104,6 +106,7 @@ org.freedesktop.impl.portal.Account=wstk
 org.freedesktop.impl.portal.Email=wstk
 org.freedesktop.impl.portal.DynamicLauncher=wstk
 org.freedesktop.impl.portal.Notification=wstk
+org.freedesktop.impl.portal.Inhibit=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,
