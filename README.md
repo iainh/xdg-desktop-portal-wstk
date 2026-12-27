@@ -9,8 +9,11 @@ service. The backend runs on demand and does not link GTK.
 
 `org.freedesktop.impl.portal.FileChooser` opens native Wayland dialogs for
 `OpenFile`, `SaveFile` and `SaveFiles`. It supports files and folders,
-multiple selections, glob and MIME filters, and application-defined choices.
+multiple selections, image previews, glob and MIME filters, and
+application-defined choices. Use Tab and Shift+Tab to move between fields,
+filters and choices. Press Space to toggle a checkbox or open a menu.
 Open requests return read-only access unless you select **Allow writing**.
+The backend doesn't add selected paths to desktop history.
 Save asks before replacing an existing file. Batch saves number duplicate
 names in request order. The application writes the files.
 
@@ -21,7 +24,9 @@ it once and confirm. With no selection, you get the current folder.
 
 `org.freedesktop.impl.portal.AppChooser` shows the applications that the
 portal recommends for a file or URI. It preselects the last choice when
-available and keeps your selection if the list changes. Use the arrow keys
+available and keeps your selection when new recommendations arrive. If no
+application matches and GNOME Software is installed, you can search for a
+handler without closing the chooser. Use the arrow keys
 and Enter, or double-click an application. Press Esc to cancel. The backend
 returns the desktop ID and, when available, a Wayland activation token.
 `xdg-desktop-portal` launches the application.
@@ -49,7 +54,9 @@ backend never sends mail.
 `org.freedesktop.impl.portal.Notification` forwards notifications, icons,
 updates and withdrawals to WayStep's `org.freedesktop.Notifications` service.
 It routes button actions and activation tokens back to the application.
-WayStep displays plain text and doesn't advertise sound or markup support.
+WayStep displays plain text. If an application supplies only markup, the
+backend extracts the text. The notification service decides whether to
+honour category, transient and silent hints.
 
 `org.freedesktop.impl.portal.Inhibit` holds WayStep idle inhibitors and
 uses logind for suspend and shutdown monitoring. Logout, user switching
@@ -59,13 +66,18 @@ Closing a request or disconnecting releases its inhibitors.
 
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
-palette as WSTK controls. It emits `SettingChanged` when the accent changes.
-`color-scheme` and `contrast` report no preference. The backend doesn't
-export GNOME-specific settings.
+palette as WSTK controls. It exposes the GTK portal's allowlist of desktop
+GSettings schemas when installed. `color-scheme` and `contrast` follow the
+desktop preferences and fall back to no preference without those schemas.
+It emits `SettingChanged` for these settings, the WayStep accent and the
+`org.gnome.fontconfig` serial when Fontconfig reloads.
 
 `org.freedesktop.impl.portal.Print` supports `PreparePrint` and `Print`.
 Choose a CUPS queue, copies, page ranges, paper size, orientation, colour
-and duplex mode, or save to a new file. The application renders the selected
+and duplex mode, or save to a new file. The backend preserves custom page
+sizes and margins. CUPS receives supported job options such as collation,
+page order, pages per sheet, resolution and tray. The application renders
+the current page or selection when requested. It renders the selected
 PDF, PostScript or SVG format. Direct print requests save the supplied bytes
 without conversion. A prepared job token works once for the same application
 and D-Bus connection and expires after five minutes.
@@ -83,7 +95,8 @@ ScreenCast, Screenshot and Secret use separate backends in WayStep.
 Use Zig 0.17.1, WSTK's core build dependencies, `wayland-protocols`
 with `xdg-dialog-v1`, `pkg-config`, GIO (`gio-unix-2.0`), librsvg, libjpeg,
 `gdbus-codegen` and the D-Bus interface XML files from `xdg-desktop-portal`.
-Tests also need `dbus-run-session`, `gdbus`, Python 3 and PyGObject.
+Tests also need `dbus-run-session`, `gdbus`, `glib-compile-schemas`,
+`gsettings`, Python 3 and PyGObject.
 
 ```sh
 zig build
