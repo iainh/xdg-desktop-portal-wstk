@@ -4,6 +4,7 @@ const c = @import("c");
 const Options = @import("options.zig");
 const Dialog = @import("dialog.zig");
 const AppDialog = @import("app_dialog.zig");
+const AccessDialog = @import("access_dialog.zig");
 const Chooser = @This();
 const gpa = std.heap.c_allocator;
 const String = [*:0]const u8;
@@ -33,6 +34,24 @@ pub fn exportApps(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceSke
     const skeleton: *c.GDBusInterfaceSkeleton = @ptrCast(@alignCast(apps));
     if (c.g_dbus_interface_skeleton_export(skeleton, bus, "/org/freedesktop/portal/desktop", null) == 0) return error.ExportFailed;
     return skeleton;
+}
+
+pub fn exportAccess(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceSkeleton {
+    const access = c.access_skeleton_new().?;
+    errdefer c.g_object_unref(access);
+    _ = c.g_signal_connect_data(access, "handle-access-dialog", @ptrCast(&askAccess), self, null, 0);
+    const skeleton: *c.GDBusInterfaceSkeleton = @ptrCast(@alignCast(access));
+    if (c.g_dbus_interface_skeleton_export(skeleton, bus, "/org/freedesktop/portal/desktop", null) == 0) return error.ExportFailed;
+    return skeleton;
+}
+
+fn askAccess(_: *c.Access, call: *c.GDBusMethodInvocation, path: String, app: String, parent: String, title: String, subtitle: String, body: String, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
+    const prompt: AccessDialog.Prompt = .{ .app = std.mem.span(app), .title = std.mem.span(title), .subtitle = std.mem.span(subtitle), .body = std.mem.span(body) };
+    self.show(call, path, std.mem.span(parent), .{ .access = prompt }, options) catch |err| {
+        std.log.warn("Access: {t}", .{err});
+        reply(call, 2, null);
+    };
+    return 1;
 }
 
 const Choices = [*:null]const ?String;
@@ -67,7 +86,7 @@ fn handle(_: *c.FileChooser, call: *c.GDBusMethodInvocation, path: String, _: St
     return 1;
 }
 
-const Input = union(enum) { files: []const u8, apps: Choices };
+const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt };
 
 fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, input: Input, options: *c.GVariant) !void {
     const r = try gpa.create(Request);
@@ -87,6 +106,11 @@ fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:
     const config = wstk.gtk_settings.fontConfig(r.arena.allocator(), self.io, self.env, home) orelse wstk.ui.FontConfig{};
     const accent = wstk.ui.readAccent(gpa, self.io, self.env);
     const window = switch (input) {
+        .access => |prompt| blk: {
+            r.dialog = .{ .access = undefined };
+            try r.dialog.access.init(r, config, accent, prompt);
+            break :blk r.dialog.access.window;
+        },
         .files => |title| blk: {
             const method = std.mem.span(c.g_dbus_method_invocation_get_method_name(call));
             const mode: Options.Mode = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else .batch;
@@ -123,7 +147,7 @@ pub const Request = struct {
     options: *c.GVariant,
     object: *c.Request,
     watch: c_uint = 0,
-    dialog: union(enum) { files: Dialog, apps: AppDialog } = undefined,
+    dialog: union(enum) { files: Dialog, apps: AppDialog, access: AccessDialog } = undefined,
     imported: ?*c.struct_zxdg_imported_v2 = null,
     modal: ?*c.struct_xdg_dialog_v1 = null,
 
@@ -157,7 +181,7 @@ pub const Request = struct {
     fn close(obj: *c.Request, call: *c.GDBusMethodInvocation, r: *Request) callconv(.c) c_int {
         if (!r.authorized(call)) return 1;
         c.request_complete_close(obj, call);
-        r.finish(null);
+        r.respond(if (r.dialog == .access) 2 else 1, null);
         return 1;
     }
 
@@ -172,6 +196,10 @@ pub const Request = struct {
     }
 
     pub fn finish(r: *Request, result: ?*c.GVariant) void {
+        r.respond(if (result == null) 1 else 0, result);
+    }
+
+    fn respond(r: *Request, code: u32, result: ?*c.GVariant) void {
         c.g_bus_unwatch_name(r.watch);
         if (r.dialog == .apps) _ = r.chooser.apps.remove(std.mem.span(c.g_dbus_interface_skeleton_get_object_path(r.skeleton())));
         c.g_dbus_interface_skeleton_unexport(r.skeleton());
@@ -180,7 +208,7 @@ pub const Request = struct {
         switch (r.dialog) {
             inline else => |*dialog| dialog.deinit(),
         }
-        reply(r.call, if (result == null) 1 else 0, result);
+        reply(r.call, code, result);
         r.deinit();
         gpa.destroy(r);
     }

@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$dir.Settings.xml" "$dir.FileChooser.xml" "$dir.AppChooser.xml" "$dir.Request.xml"
+        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$dir.Settings.xml" "$dir.FileChooser.xml" "$dir.AppChooser.xml" "$dir.Access.xml" "$dir.Request.xml"
         ,
         "generate",
     });
@@ -53,5 +53,5 @@ pub fn build(b: *std.Build) void {
     chooser.addFileArg(b.path("tests/headless.sh"));
     chooser.addFileArg(b.path("tests/chooser.py"));
     chooser.addArtifactArg(exe);
-    b.step("test-ui", "Test both choosers in headless WayStep").dependOn(&chooser.step);
+    b.step("test-ui", "Test portal dialogs in headless WayStep").dependOn(&chooser.step);
 }

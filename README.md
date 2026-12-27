@@ -26,6 +26,12 @@ and Enter, or double-click an application. Press Esc to cancel. The backend
 returns the desktop ID and, when available, a Wayland activation token.
 `xdg-desktop-portal` launches the application.
 
+`org.freedesktop.impl.portal.Access` asks whether to grant an application
+access to a resource. **Deny Access** has focus initially. Press Tab to
+move between buttons and choices, Space to toggle a checkbox and the arrow
+keys to select a radio button. Press Esc to deny access. The dialog returns
+your choices only if you grant access. The calling portal enforces the decision.
+
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
 palette as WSTK controls. It emits `SettingChanged` when the accent changes.
@@ -35,7 +41,7 @@ export GNOME-specific settings.
 Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
 need implementations before WSTK can replace it:
 
-- Access, Account and DynamicLauncher for consent and account dialogs
+- Account and DynamicLauncher for account and launcher dialogs
 - Notification, Inhibit and Email for desktop services
 - Print for print settings, preview and printing
 
@@ -57,10 +63,10 @@ zig build test-ui
 Add `--fork=../wstk` to use a sibling checkout instead of the pinned
 release. Both test commands use a private session bus and temporary
 WayStep defaults. `test` checks Settings without a display. `test-ui` runs
-FileChooser and AppChooser in a headless compositor and needs `waystep`
+FileChooser, AppChooser and Access in a headless compositor and needs `waystep`
 and `waystepctl` on `PATH`.
 
-## Select WSTK for settings and choosers
+## Select WSTK for settings and dialogs
 
 Build with `zig build --prefix /usr` and a staging `DESTDIR` when packaging
 for `/usr`. Install the executable, D-Bus service and `wstk.portal` together.
@@ -75,6 +81,7 @@ have a user override. Set these entries under `[preferred]`:
 org.freedesktop.impl.portal.Settings=wstk
 org.freedesktop.impl.portal.FileChooser=wstk
 org.freedesktop.impl.portal.AppChooser=wstk
+org.freedesktop.impl.portal.Access=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,

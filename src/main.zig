@@ -141,6 +141,9 @@ pub fn main(init: std.process.Init) !void {
     const apps = try chooser.exportApps(bus);
     defer c.g_object_unref(apps);
     defer c.g_dbus_interface_skeleton_unexport(apps);
+    const access = try chooser.exportAccess(bus);
+    defer c.g_object_unref(access);
+    defer c.g_dbus_interface_skeleton_unexport(access);
     const owner = c.g_bus_own_name_on_connection(bus, bus_name, c.G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, null, @ptrCast(&Loop.lost), &loop, null);
     defer c.g_bus_unown_name(owner);
     // Settings works without a display. Connect only for the first dialog.

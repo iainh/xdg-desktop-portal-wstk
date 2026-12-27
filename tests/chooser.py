@@ -16,7 +16,11 @@ variant = GLib.Variant
 
 
 def request(method, path=handle, apps=None, **options):
-    if method == 'ChooseApplication':
+    if method == 'AccessDialog':
+        interface = 'org.freedesktop.impl.portal.Access'
+        args = variant('(osssssa{sv})', (path, 'org.example.Meet', '', 'Allow camera access?',
+                       'Meet wants to use your camera.', '', options))
+    elif method == 'ChooseApplication':
         interface = 'org.freedesktop.impl.portal.AppChooser'
         args = variant('(ossasa{sv})', (path, 'test', '', apps, options))
     else:
@@ -39,6 +43,31 @@ def result(pending):
 
 def ctl(*args):
     subprocess.run(['waystepctl', *args], check=True, stdout=subprocess.DEVNULL)
+
+
+def check_access():
+    choices = variant('a(ssa(ss)s)', [
+        ('audio', 'Include microphone', [], 'false'),
+        ('device', 'Camera', [('front', 'Front'), ('rear', 'Rear')], 'rear')])
+    denied = request('AccessDialog', choices=choices)
+    ctl('key', 'Return')  # No implicit consent.
+    assert result(denied) == (1, {})
+
+    granted = request('AccessDialog', choices=choices, icon=variant('s', 'camera-web-symbolic'),
+                      deny_label=variant('s', '_Cancel'), grant_label=variant('s', '_Allow'))
+    for key in ['Tab', 'Tab', 'space', 'Tab', 'Up', 'Tab', 'Tab', 'Return']:
+        ctl('key', key)
+    assert result(granted) == (0, {'choices': [('audio', 'true'), ('device', 'front')]})
+
+    plain = request('AccessDialog')
+    ctl('key', 'Tab')
+    ctl('key', 'Return')
+    assert result(plain) == (0, {})
+
+    cancelled = request('AccessDialog', choices=choices)
+    bus.call_sync(service, handle, 'org.freedesktop.impl.portal.Request', 'Close',
+                  None, None, 0, 2000, None)
+    assert result(cancelled) == (2, {})
 
 
 def check_apps():
@@ -123,5 +152,6 @@ with subprocess.Popen([sys.argv[1]]) as backend:
         subprocess.run(['gdbus', 'wait', '--session', '--timeout', '5', service], check=True)
         check_files()
         check_apps()
+        check_access()
     finally:
         backend.terminate()

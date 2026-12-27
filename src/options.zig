@@ -21,7 +21,7 @@ labels: [][]const u8 = &.{},
 filter: usize = 0,
 writable: bool = false,
 
-const Choice = struct {
+pub const Choice = struct {
     id: String,
     label: []const u8,
     ids: []String,
@@ -59,14 +59,8 @@ pub fn validName(s: []const u8) bool {
     return s.len != 0 and !eql(u8, s, ".") and !eql(u8, s, "..") and std.mem.indexOfAny(u8, s, "/\x00") == null;
 }
 
-// Strings borrow the serialized options dictionary for the lifetime of the request.
-pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
-    _ = c.g_variant_get_data(v);
-    const folder = path(v, "current_folder");
-    const file = if (mode == .save) path(v, "current_file") else "";
-    const name = string(v, "current_name");
-    const directory = mode == .batch or (mode == .open and boolean(v, "directory", false));
-    const label = string(v, "accept_label");
+pub fn buttonLabel(a: Allocator, v: Variant, key: String, fallback: []const u8) ![]const u8 {
+    const label = string(v, key);
     const clean = try a.alloc(u8, label.len);
     var n: usize = 0;
     var mnemonic = false;
@@ -79,31 +73,16 @@ pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
         n += 1;
         mnemonic = false;
     }
-    var o: Options = .{
-        .mode = mode,
-        .directory = directory,
-        .multiple = mode == .open and boolean(v, "multiple", false),
-        .accept = if (n > 0) clean[0..n] else if (mode != .open) "Save" else if (directory) "Select" else "Open",
-        .folder = std.fs.path.dirname(file) orelse folder,
-        .name = if (validName(name)) name else std.fs.path.basename(file),
-    };
-    if (mode == .batch) {
-        const files = c.g_variant_lookup_value(v, "files", @ptrCast("aay")) orelse return error.MissingFiles;
-        defer c.g_variant_unref(files);
-        const names = try a.alloc([]const u8, c.g_variant_n_children(files));
-        if (names.len == 0) return error.MissingFiles;
-        for (names, 0..) |*s, i| {
-            const child = c.g_variant_get_child_value(files, i);
-            defer c.g_variant_unref(child);
-            s.* = try bytes(child.?);
-            if (!validName(s.*)) return error.InvalidPath;
-        }
-        o.files = names;
-    }
+    return if (n > 0) clean[0..n] else fallback;
+}
+
+// Strings borrow the serialized options dictionary for the lifetime of the request.
+pub fn parseChoices(a: Allocator, v: Variant) ![]Choice {
+    _ = c.g_variant_get_data(v);
     if (c.g_variant_lookup_value(v, "choices", @ptrCast("a(ssa(ss)s)"))) |choices| {
         defer c.g_variant_unref(choices);
-        o.choices = try a.alloc(Choice, c.g_variant_n_children(choices));
-        for (o.choices, 0..) |*choice, i| {
+        const parsed = try a.alloc(Choice, c.g_variant_n_children(choices));
+        for (parsed, 0..) |*choice, i| {
             var id: String = undefined;
             var title: String = undefined;
             var items: Variant = undefined;
@@ -119,6 +98,38 @@ pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
                 if (eql(u8, std.mem.span(item.*), std.mem.span(initial))) choice.selected = j;
             }
         }
+        return parsed;
+    }
+    return &.{};
+}
+
+pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
+    const choices = try parseChoices(a, v);
+    const folder = path(v, "current_folder");
+    const file = if (mode == .save) path(v, "current_file") else "";
+    const name = string(v, "current_name");
+    const directory = mode == .batch or (mode == .open and boolean(v, "directory", false));
+    var o: Options = .{
+        .mode = mode,
+        .directory = directory,
+        .multiple = mode == .open and boolean(v, "multiple", false),
+        .accept = try buttonLabel(a, v, "accept_label", if (mode != .open) "Save" else if (directory) "Select" else "Open"),
+        .folder = std.fs.path.dirname(file) orelse folder,
+        .name = if (validName(name)) name else std.fs.path.basename(file),
+        .choices = choices,
+    };
+    if (mode == .batch) {
+        const files = c.g_variant_lookup_value(v, "files", @ptrCast("aay")) orelse return error.MissingFiles;
+        defer c.g_variant_unref(files);
+        const names = try a.alloc([]const u8, c.g_variant_n_children(files));
+        if (names.len == 0) return error.MissingFiles;
+        for (names, 0..) |*s, i| {
+            const child = c.g_variant_get_child_value(files, i);
+            defer c.g_variant_unref(child);
+            s.* = try bytes(child.?);
+            if (!validName(s.*)) return error.InvalidPath;
+        }
+        o.files = names;
     }
     if (!directory) {
         const filters = c.g_variant_lookup_value(v, "filters", @ptrCast("a(sa(us))"));
@@ -176,14 +187,18 @@ pub fn results(o: *const Options, paths: []const [:0]const u8) !Variant {
     c.g_variant_builder_add(&dict, "{sv}", "uris", c.g_variant_builder_end(&uris));
     if (o.mode == .open) c.g_variant_builder_add(&dict, "{sv}", "writable", c.g_variant_new_boolean(@intFromBool(o.writable)));
     if (o.filters.len > 0) c.g_variant_builder_add(&dict, "{sv}", "current_filter", o.filters[o.filter]);
-    if (o.choices.len > 0) {
+    addChoices(&dict, o.choices);
+    return c.g_variant_builder_end(&dict).?;
+}
+
+pub fn addChoices(dict: *c.GVariantBuilder, answers: []const Choice) void {
+    if (answers.len > 0) {
         var choices: c.GVariantBuilder = undefined;
         c.g_variant_builder_init(&choices, @ptrCast("a(ss)"));
-        for (o.choices) |ch| {
+        for (answers) |ch| {
             const answer: String = if (ch.ids.len > 0) ch.ids[ch.selected] else if (ch.checked) "true" else "false";
             c.g_variant_builder_add(&choices, "(ss)", ch.id, answer);
         }
-        c.g_variant_builder_add(&dict, "{sv}", "choices", c.g_variant_builder_end(&choices));
+        c.g_variant_builder_add(dict, "{sv}", "choices", c.g_variant_builder_end(&choices));
     }
-    return c.g_variant_builder_end(&dict).?;
 }
