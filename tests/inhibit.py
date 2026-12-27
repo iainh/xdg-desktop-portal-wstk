@@ -22,6 +22,8 @@ login = 'org.freedesktop.login1'
 login_path = '/org/freedesktop/login1'
 saver = 'org.freedesktop.ScreenSaver'
 saver_path = '/org/freedesktop/ScreenSaver'
+gnome_saver = 'org.gnome.ScreenSaver'
+gnome_saver_path = '/org/gnome/ScreenSaver'
 manager = 'org.gnome.SessionManager'
 client = manager + '.ClientPrivate'
 client_path = '/org/gnome/SessionManager/Client1'
@@ -52,6 +54,8 @@ def mock(conn, sender, path, iface, method, params, call):
         held.append(call)
     elif method == 'Inhibit':
         call.return_value(variant('(u)', (42,)))
+    elif method == 'GetActive' and iface == gnome_saver:
+        held.append(call)
     elif method == 'GetActive':
         call.return_value(variant('(b)', (True,)))
     elif method == 'RegisterClient':
@@ -155,8 +159,30 @@ def check():
     finish(pending, error=True)
     wait(lambda: ('UnInhibit', (0,)) in events)
 
+    # A newer signal supersedes GetActive even if it matches the default.
+    own(gnome_saver)
+    wait(lambda: held)
+    bus.emit_signal(None, gnome_saver_path, gnome_saver, 'ActiveChanged', variant('(b)', (False,)))
+    held.pop().return_value(variant('(b)', (True,)))
+    assert monitor(second) == (0,)
+    state(second, 1)
+    close(second)
+    assert not states, states
+
+    # Only changes to the combined screensaver state should be signalled.
+    for iface, path in [(saver, saver_path), (gnome_saver, gnome_saver_path)]:
+        bus.emit_signal(None, path, iface, 'ActiveChanged', variant('(b)', (True,)))
+    state(first, 1, True)
+    for iface, path in [(saver, saver_path), (gnome_saver, gnome_saver_path)]:
+        bus.emit_signal(None, path, iface, 'ActiveChanged', variant('(b)', (False,)))
+    state(first, 1)
+    assert not states, states
+
+    bus.emit_signal(None, login_path, login + '.Manager', 'PrepareForShutdown', variant('(b)', (True,)))
+    state(first, 3)
     own(manager)
     wait(lambda: ('RegisterClient', ('org.freedesktop.portal', '')) in events)
+    state(first, 1)
     finish(inhibit(15, peer))
     assert ('Inhibit', ('player', 0, 'Playback', 15)) in events
     assert monitor(second, peer) == (0,)
@@ -167,6 +193,10 @@ def check():
     state(first, 2)
     state(second, 2)
     finish(start('QueryEndResponse', variant('(o)', (first,))))
+    # A repeated query notifies both monitors without resetting the first reply.
+    bus.emit_signal(None, client_path, client, 'QueryEndSession', variant('(u)', (0,)))
+    state(first, 2)
+    state(second, 2)
     assert ack not in events
     peer.close_sync(None)  # Releases both its inhibitor and pending monitor.
     wait(lambda: ('Uninhibit', (42,)) in events and ack in events)
@@ -179,8 +209,17 @@ def check():
     wait(lambda: events.count(ack) == 2)  # One-second fallback.
     assert time.monotonic() - started >= 0.95
     bus.emit_signal(None, client_path, client, 'EndSession', variant('(u)', (0,)))
+    wait(lambda: states or events.count(ack) == 3)
+    assert states, 'EndSessionResponse preceded the Ending signal'
     state(first, 3)
     wait(lambda: events.count(ack) == 3)
+    bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                  'ReleaseName', variant('(s)', (manager,)), None, 0, 2000, None)
+    assert monitor(second) == (0,)
+    state(second, 3)  # logind is still shutting down.
+    close(second)
+    bus.emit_signal(None, login_path, login + '.Manager', 'PrepareForShutdown', variant('(b)', (False,)))
+    state(first, 1)
     close(first)
     close(first, error=True)
     finish(start('QueryEndResponse', variant('(o)', (first,))), error=True)
@@ -189,6 +228,7 @@ def check():
 
 register(login_path, login + '.Manager', Inhibit=('ssss', 'h'))
 register(saver_path, saver, Inhibit=('ss', 'u'), UnInhibit=('u', ''), GetActive=('', 'b'))
+register(gnome_saver_path, gnome_saver, GetActive=('', 'b'))
 register('/org/gnome/SessionManager', manager, RegisterClient=('ss', 'o'),
          Inhibit=('susu', 'u'), Uninhibit=('u', ''))
 register(client_path, client, EndSessionResponse=('bs', ''))

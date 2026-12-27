@@ -211,7 +211,9 @@ fn inhibit(_: *c.Inhibit, call: Call, path: String, app: String, _: String, flag
 }
 
 var monitors: std.ArrayList(*Monitor) = .empty;
-var state: enum(u32) { running = 1, query = 2, ending = 3 } = .running;
+const State = enum(u32) { running = 1, query = 2, ending = 3 };
+var state: State = .running;
+var login_state: State = .running;
 var query_timer: u32 = 0;
 var client_path: ?String = null;
 
@@ -271,6 +273,12 @@ fn changed() void {
     for (monitors.items) |m| m.emit();
 }
 
+fn setState(next: State) void {
+    if (state == next) return;
+    state = next;
+    changed();
+}
+
 fn endQuery(ack: bool) void {
     if (query_timer != 0) _ = c.g_source_remove(query_timer);
     query_timer = 0;
@@ -305,27 +313,29 @@ fn queryEndResponse(_: *c.Inhibit, call: Call, path: String) callconv(.c) c_int 
 fn clientSignal(_: Bus, sender: String, path: String, _: String, name: String, _: *c.GVariant, _: ?*anyopaque) callconv(.c) void {
     if (!eq(sender, gnome.owner orelse return) or !eq(path, client_path orelse return)) return;
     if (eq(name, "QueryEndSession")) {
-        if (query_timer != 0) return;
+        if (query_timer == 0) {
+            for (monitors.items) |m| m.pending = true;
+            query_timer = c.g_timeout_add(1000, timeout, null);
+        }
         state = .query;
-        for (monitors.items) |m| m.pending = true;
-        query_timer = c.g_timeout_add(1000, timeout, null);
+        changed();
         checkPending();
     } else if (eq(name, "CancelEndSession")) {
         endQuery(false);
-        state = .running;
+        setState(.running);
     } else if (eq(name, "EndSession")) {
+        // Notify monitors before allowing the manager to terminate us.
+        setState(.ending);
         endQuery(true);
-        state = .ending;
-    } else return;
-    changed();
+    }
 }
 
 fn shutdown(_: Bus, _: String, _: String, _: String, _: String, args: *c.GVariant, _: ?*anyopaque) callconv(.c) void {
-    if (client_path != null or c.g_variant_is_of_type(args, @ptrCast("(b)")) == 0) return;
+    if (c.g_variant_is_of_type(args, @ptrCast("(b)")) == 0) return;
     var ending: c_int = undefined;
     c.g_variant_get(args, "(b)", &ending);
-    state = if (ending != 0) .ending else .running;
-    changed();
+    login_state = if (ending != 0) .ending else .running;
+    if (client_path == null) setState(login_state);
 }
 
 const Service = struct {
@@ -333,42 +343,47 @@ const Service = struct {
     path: String,
     owner: ?String = null,
     active: bool = false,
+    pending: ?*Lookup = null,
 
     fn setActive(s: *Service, value: bool) void {
-        if (s.active == value) return;
+        const previous = fdo.active or gnome_saver.active;
         s.active = value;
-        changed();
+        if (previous != (fdo.active or gnome_saver.active)) changed();
     }
 
     fn activeChanged(_: Bus, sender: String, _: String, _: String, _: String, args: *c.GVariant, s: *Service) callconv(.c) void {
         if (!eq(sender, s.owner orelse return) or c.g_variant_is_of_type(args, @ptrCast("(b)")) == 0) return;
         var active: c_int = undefined;
         c.g_variant_get(args, "(b)", &active);
+        s.pending = null; // Ignore a late GetActive snapshot.
         s.setActive(active != 0);
     }
 
-    const Lookup = struct { service: *Service, owner: String };
+    const Lookup = struct { service: *Service };
 
     fn ready(bus: Bus, result: *c.GAsyncResult, lookup: *Lookup) callconv(.c) void {
         defer alloc.destroy(lookup);
-        defer c.g_free(@constCast(lookup.owner));
-        const v = c.g_dbus_connection_call_finish(bus, result, null) orelse return;
-        defer c.g_variant_unref(v);
+        const reply = c.g_dbus_connection_call_finish(bus, result, null);
+        defer if (reply) |v| c.g_variant_unref(v);
         const s = lookup.service;
-        if (!eq(lookup.owner, s.owner orelse return)) return;
+        if (s.pending != lookup) return;
+        s.pending = null;
+        const v = reply orelse return;
         if (s != &gnome) {
-            activeChanged(bus, lookup.owner, s.path, s.name, "ActiveChanged", v, s);
+            activeChanged(bus, s.owner.?, s.path, s.name, "ActiveChanged", v, s);
         } else {
             var path: String = undefined;
             c.g_variant_get(v, "(o)", &path);
             client_path = path;
+            setState(.running);
         }
     }
 
     fn appeared(bus: Bus, _: String, owner: String, s: *Service) callconv(.c) void {
         s.owner = c.g_strdup(owner);
         const lookup = alloc.create(Lookup) catch return;
-        lookup.* = .{ .service = s, .owner = c.g_strdup(owner) };
+        lookup.* = .{ .service = s };
+        s.pending = lookup;
         if (s != &gnome) {
             c.g_dbus_connection_call(bus, owner, s.path, s.name, "GetActive", null, @ptrCast("(b)"), 0, -1, null, @ptrCast(&ready), lookup);
         } else {
@@ -379,14 +394,14 @@ const Service = struct {
     fn vanished(_: ?Bus, _: String, s: *Service) callconv(.c) void {
         c.g_free(@constCast(s.owner orelse return));
         s.owner = null;
+        s.pending = null;
         if (s != &gnome) {
             s.setActive(false);
         } else {
             if (client_path) |p| c.g_free(@constCast(p));
             client_path = null;
             endQuery(false);
-            state = .running;
-            changed();
+            setState(login_state);
         }
     }
 };
