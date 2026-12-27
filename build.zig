@@ -4,13 +4,13 @@ const wstk_build = @import("wstk");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
+    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize, .svg = true });
 
     const generate = b.addSystemCommand(&.{
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$dir.Settings.xml" "$dir.FileChooser.xml" "$dir.Request.xml"
+        \\exec gdbus-codegen --interface-prefix org.freedesktop.impl.portal. --generate-c-code portal "$dir.Settings.xml" "$dir.FileChooser.xml" "$dir.AppChooser.xml" "$dir.Request.xml"
         ,
         "generate",
     });
@@ -21,7 +21,7 @@ pub fn build(b: *std.Build) void {
     wstk_build.addIncludes(wstk, tc);
     tc.addIncludePath(dialog.include);
     tc.addIncludePath(generated);
-    tc.linkSystemLibrary("gio-2.0", .{});
+    tc.linkSystemLibrary("gio-unix-2.0", .{});
     const c = tc.createModule();
     const toolkit = wstk.module("wstk");
     toolkit.addImport("c", c);
@@ -32,7 +32,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "c", .module = c }, .{ .name = "wstk", .module = toolkit } },
     });
-    mod.linkSystemLibrary("gio-2.0", .{});
+    mod.linkSystemLibrary("gio-unix-2.0", .{});
     mod.addCSourceFile(.{ .file = dialog.glue[0] });
     mod.addCSourceFile(.{ .file = generated.path(b, "portal.c") });
     const exe = b.addExecutable(.{ .name = "xdg-desktop-portal-wstk", .root_module = mod });
@@ -53,5 +53,5 @@ pub fn build(b: *std.Build) void {
     chooser.addFileArg(b.path("tests/headless.sh"));
     chooser.addFileArg(b.path("tests/chooser.py"));
     chooser.addArtifactArg(exe);
-    b.step("test-ui", "Test FileChooser in headless WayStep").dependOn(&chooser.step);
+    b.step("test-ui", "Test both choosers in headless WayStep").dependOn(&chooser.step);
 }

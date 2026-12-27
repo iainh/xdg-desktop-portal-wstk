@@ -19,6 +19,13 @@ to show hidden files. Use Ctrl-click to toggle individual items or Shift-click
 to select a range. In folder mode, double-click to enter a folder or select
 it once and confirm. With no selection, you get the current folder.
 
+`org.freedesktop.impl.portal.AppChooser` shows the applications that the
+portal recommends for a file or URI. It preselects the last choice when
+available and keeps your selection if the list changes. Use the arrow keys
+and Enter, or double-click an application. Press Esc to cancel. The backend
+returns the desktop ID and, when available, a Wayland activation token.
+`xdg-desktop-portal` launches the application.
+
 `org.freedesktop.impl.portal.Settings` serves `org.freedesktop.appearance`.
 It reads `AccentColor` from WayStep's `Global` defaults using the same
 palette as WSTK controls. It emits `SettingChanged` when the accent changes.
@@ -28,7 +35,6 @@ export GNOME-specific settings.
 Keep `xdg-desktop-portal-gtk` installed for now. These interfaces still
 need implementations before WSTK can replace it:
 
-- AppChooser for selecting applications
 - Access, Account and DynamicLauncher for consent and account dialogs
 - Notification, Inhibit and Email for desktop services
 - Print for print settings, preview and printing
@@ -38,7 +44,7 @@ ScreenCast, Screenshot and Secret use separate backends in WayStep.
 ## Build and test
 
 Use Zig 0.17.1, WSTK's core build dependencies, `wayland-protocols`
-with `xdg-dialog-v1`, `pkg-config`, GIO,
+with `xdg-dialog-v1`, `pkg-config`, GIO (`gio-unix-2.0`), librsvg,
 `gdbus-codegen` and the D-Bus interface XML files from `xdg-desktop-portal`.
 Tests also need `dbus-run-session`, `gdbus`, Python 3 and PyGObject.
 
@@ -51,10 +57,10 @@ zig build test-ui
 Add `--fork=../wstk` to use a sibling checkout instead of the pinned
 release. Both test commands use a private session bus and temporary
 WayStep defaults. `test` checks Settings without a display. `test-ui` runs
-FileChooser in a headless compositor and needs `waystep` and `waystepctl`
-on `PATH`.
+FileChooser and AppChooser in a headless compositor and needs `waystep`
+and `waystepctl` on `PATH`.
 
-## Select WSTK for Settings and FileChooser
+## Select WSTK for settings and choosers
 
 Build with `zig build --prefix /usr` and a staging `DESTDIR` when packaging
 for `/usr`. Install the executable, D-Bus service and `wstk.portal` together.
@@ -68,6 +74,7 @@ have a user override. Set these entries under `[preferred]`:
 ```ini
 org.freedesktop.impl.portal.Settings=wstk
 org.freedesktop.impl.portal.FileChooser=wstk
+org.freedesktop.impl.portal.AppChooser=wstk
 ```
 
 Keep `default=gtk` and the existing exceptions. Sign out and back in,

@@ -5,13 +5,14 @@ const ui = wstk.ui;
 const client = wstk.client;
 const Options = @import("options.zig");
 const Folder = @import("folder.zig");
-const finish = @import("chooser.zig").finish;
+const Request = @import("chooser.zig").Request;
 const Dialog = @This();
 const gpa = std.heap.c_allocator;
 const location_id = ui.Id.of("location", 0);
 const name_id = ui.Id.of("name", 0);
 const list_id = ui.Id.of("files", 0);
 
+request: *Request,
 window: *client.Surface = undefined,
 u: ui.Context,
 options: Options,
@@ -29,10 +30,10 @@ choice_top: usize = 0,
 message: []const u8 = "",
 confirm: bool = false,
 
-pub fn init(d: *Dialog, display: *client.Display, fonts: *wstk.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, options: Options, home: []const u8, title: []const u8) !void {
+pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wstk.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, options: Options, home: []const u8, title: []const u8) !void {
     const u = try ui.Context.init(gpa, fonts, config);
     const field = ui.TextField.init(u.theme.fonts.normal, .{ .h = u.theme.metrics.field_height });
-    d.* = .{ .u = u, .options = options, .home = home, .location = field, .name = field, .new_folder = field };
+    d.* = .{ .request = request, .u = u, .options = options, .home = home, .location = field, .name = field, .new_folder = field };
     errdefer d.release();
     d.u.theme.palette = .withAccent(accent);
     d.u.clipboard = .{ .ctx = display, .set = copy, .request = paste };
@@ -156,7 +157,7 @@ fn submit(d: *Dialog) !void {
             try paths.appendSlice(a, try Folder.batch(a, dest, o.files));
         },
     }
-    finish(d, try o.results(paths.items));
+    d.request.finish(try o.results(paths.items));
 }
 
 fn paint(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
@@ -175,7 +176,7 @@ fn overlay(ctx: *anyopaque, pt: *ui.Paint) ?ui.Rect {
 
 fn cancel(ctx: *anyopaque) void {
     const d: *Dialog = @ptrCast(@alignCast(ctx));
-    finish(d, null);
+    d.request.finish(null);
 }
 
 fn input(ctx: *anyopaque, ev: client.Input) void {

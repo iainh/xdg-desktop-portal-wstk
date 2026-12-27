@@ -3,6 +3,7 @@ const wstk = @import("wstk");
 const c = @import("c");
 const Options = @import("options.zig");
 const Dialog = @import("dialog.zig");
+const AppDialog = @import("app_dialog.zig");
 const Chooser = @This();
 const gpa = std.heap.c_allocator;
 const String = [*:0]const u8;
@@ -12,6 +13,7 @@ env: *const std.process.Environ.Map,
 loop: *c.GMainLoop,
 display: ?*wstk.client.Display = null,
 fonts: ?wstk.font.Library = null,
+apps: std.StringHashMapUnmanaged(*Request) = .empty,
 
 pub fn exportPortal(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceSkeleton {
     const files = c.file_chooser_skeleton_new().?;
@@ -23,23 +25,55 @@ pub fn exportPortal(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceS
     return skeleton;
 }
 
+pub fn exportApps(self: *Chooser, bus: *c.GDBusConnection) !*c.GDBusInterfaceSkeleton {
+    const apps = c.app_chooser_skeleton_new().?;
+    errdefer c.g_object_unref(apps);
+    _ = c.g_signal_connect_data(apps, "handle-choose-application", @ptrCast(&chooseApp), self, null, 0);
+    _ = c.g_signal_connect_data(apps, "handle-update-choices", @ptrCast(&update), self, null, 0);
+    const skeleton: *c.GDBusInterfaceSkeleton = @ptrCast(@alignCast(apps));
+    if (c.g_dbus_interface_skeleton_export(skeleton, bus, "/org/freedesktop/portal/desktop", null) == 0) return error.ExportFailed;
+    return skeleton;
+}
+
+const Choices = [*:null]const ?String;
+
+fn chooseApp(_: *c.AppChooser, call: *c.GDBusMethodInvocation, path: String, _: String, parent: String, choices: Choices, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
+    self.show(call, path, std.mem.span(parent), .{ .apps = choices }, options) catch |err| {
+        std.log.warn("AppChooser: {t}", .{err});
+        reply(call, 2, null);
+    };
+    return 1;
+}
+
+fn update(obj: *c.AppChooser, call: *c.GDBusMethodInvocation, path: String, choices: Choices, self: *Chooser) callconv(.c) c_int {
+    const r = self.apps.get(std.mem.span(path)) orelse {
+        c.g_dbus_method_invocation_return_dbus_error(call, "org.freedesktop.portal.Error.NotFound", "No such application chooser");
+        return 1;
+    };
+    if (!r.authorized(call)) return 1;
+    r.dialog.apps.update(std.mem.span(choices)) catch {
+        c.g_dbus_method_invocation_return_dbus_error(call, "org.freedesktop.portal.Error.Failed", "Could not update application list");
+        return 1;
+    };
+    c.app_chooser_complete_update_choices(obj, call);
+    return 1;
+}
+
 fn handle(_: *c.FileChooser, call: *c.GDBusMethodInvocation, path: String, _: String, parent: String, title: String, options: *c.GVariant, self: *Chooser) callconv(.c) c_int {
-    self.show(call, path, std.mem.span(parent), std.mem.span(title), options) catch |err| {
+    self.show(call, path, std.mem.span(parent), .{ .files = std.mem.span(title) }, options) catch |err| {
         std.log.warn("FileChooser: {t}", .{err});
         reply(call, 2, null);
     };
     return 1;
 }
 
-fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, title: []const u8, options: *c.GVariant) !void {
-    const method = std.mem.span(c.g_dbus_method_invocation_get_method_name(call));
-    const mode: Options.Mode = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else .batch;
+const Input = union(enum) { files: []const u8, apps: Choices };
+
+fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, input: Input, options: *c.GVariant) !void {
     const r = try gpa.create(Request);
     errdefer gpa.destroy(r);
-    r.* = .{ .call = call, .options = c.g_variant_ref(options).?, .object = c.request_skeleton_new().? };
+    r.* = .{ .chooser = self, .call = call, .options = c.g_variant_ref(options).?, .object = c.request_skeleton_new().? };
     errdefer r.deinit();
-    var opts = try Options.parse(r.arena.allocator(), mode, options);
-    errdefer opts.deinit();
     if (self.display == null) {
         self.display = try wstk.client.Display.connect();
         c.g_main_loop_quit(self.loop);
@@ -51,8 +85,29 @@ fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:
     errdefer c.g_dbus_interface_skeleton_unexport(r.skeleton());
     const home = wstk.gnustep_paths.homeDir(self.env);
     const config = wstk.gtk_settings.fontConfig(r.arena.allocator(), self.io, self.env, home) orelse wstk.ui.FontConfig{};
-    try r.dialog.init(self.display.?, &self.fonts.?, config, wstk.ui.readAccent(gpa, self.io, self.env), opts, home, title);
-    r.setParent(self.display.?, parent);
+    const accent = wstk.ui.readAccent(gpa, self.io, self.env);
+    const window = switch (input) {
+        .files => |title| blk: {
+            const method = std.mem.span(c.g_dbus_method_invocation_get_method_name(call));
+            const mode: Options.Mode = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else .batch;
+            var opts = try Options.parse(r.arena.allocator(), mode, options);
+            errdefer opts.deinit();
+            r.dialog = .{ .files = undefined };
+            try r.dialog.files.init(r, self.display.?, &self.fonts.?, config, accent, opts, home, title);
+            break :blk r.dialog.files.window;
+        },
+        .apps => |choices| blk: {
+            const key = std.mem.span(c.g_dbus_interface_skeleton_get_object_path(r.skeleton()));
+            try self.apps.put(gpa, key, r);
+            errdefer _ = self.apps.remove(key);
+            r.dialog = .{ .apps = undefined };
+            try r.dialog.apps.init(r, config, accent, std.mem.span(choices));
+            break :blk r.dialog.apps.window;
+        },
+    };
+    r.setParent(window, parent);
+    const token = Options.string(options, "activation_token");
+    if (token.len > 0) self.display.?.activateWith(window, token);
     r.watch = c.g_bus_watch_name_on_connection(bus, c.g_dbus_method_invocation_get_sender(call), 0, null, @ptrCast(&Request.vanished), r, null);
 }
 
@@ -61,13 +116,14 @@ fn reply(call: *c.GDBusMethodInvocation, code: u32, result: ?*c.GVariant) void {
     c.g_dbus_method_invocation_return_value(call, c.g_variant_new("(u@a{sv})", code, dict));
 }
 
-const Request = struct {
+pub const Request = struct {
+    chooser: *Chooser,
     arena: std.heap.ArenaAllocator = .init(gpa),
     call: *c.GDBusMethodInvocation,
     options: *c.GVariant,
     object: *c.Request,
     watch: c_uint = 0,
-    dialog: Dialog = undefined,
+    dialog: union(enum) { files: Dialog, apps: AppDialog } = undefined,
     imported: ?*c.struct_zxdg_imported_v2 = null,
     modal: ?*c.struct_xdg_dialog_v1 = null,
 
@@ -75,34 +131,38 @@ const Request = struct {
         return @ptrCast(@alignCast(r.object));
     }
 
-    fn setParent(r: *Request, d: *wstk.client.Display, parent: [:0]const u8) void {
+    fn setParent(r: *Request, window: *wstk.client.Surface, parent: [:0]const u8) void {
+        const d = window.disp;
         const prefix = "wayland:";
         if (!std.mem.startsWith(u8, parent, prefix) or parent.len == prefix.len) return;
         const importer = d.global("zxdg_importer_v2") orelse return;
         const imp: *c.struct_zxdg_importer_v2 = @ptrCast(c.wl_registry_bind(d.registry, importer.name, &c.zxdg_importer_v2_interface, 1) orelse return);
         defer c.zxdg_importer_v2_destroy(imp);
         r.imported = c.zxdg_importer_v2_import_toplevel(imp, parent[prefix.len..].ptr) orelse return;
-        c.zxdg_imported_v2_set_parent_of(r.imported, r.dialog.window.wl);
-        if (!r.dialog.options.modal) return;
+        c.zxdg_imported_v2_set_parent_of(r.imported, window.wl);
+        if (!Options.boolean(r.options, "modal", true)) return;
         const manager = d.global("xdg_wm_dialog_v1") orelse return;
         const wm: *c.struct_xdg_wm_dialog_v1 = @ptrCast(c.wl_registry_bind(d.registry, manager.name, &c.xdg_wm_dialog_v1_interface, 1) orelse return);
         defer c.xdg_wm_dialog_v1_destroy(wm);
-        r.modal = c.xdg_wm_dialog_v1_get_xdg_dialog(wm, r.dialog.window.toplevel) orelse return;
+        r.modal = c.xdg_wm_dialog_v1_get_xdg_dialog(wm, window.toplevel) orelse return;
         c.xdg_dialog_v1_set_modal(r.modal);
     }
 
+    fn authorized(r: *Request, call: *c.GDBusMethodInvocation) bool {
+        if (c.g_strcmp0(c.g_dbus_method_invocation_get_sender(call), c.g_dbus_method_invocation_get_sender(r.call)) == 0) return true;
+        c.g_dbus_method_invocation_return_dbus_error(call, "org.freedesktop.DBus.Error.AccessDenied", "Not the owner of this request");
+        return false;
+    }
+
     fn close(obj: *c.Request, call: *c.GDBusMethodInvocation, r: *Request) callconv(.c) c_int {
-        if (c.g_strcmp0(c.g_dbus_method_invocation_get_sender(call), c.g_dbus_method_invocation_get_sender(r.call)) != 0) {
-            c.g_dbus_method_invocation_return_dbus_error(call, "org.freedesktop.DBus.Error.AccessDenied", "Not the owner of this request");
-            return 1;
-        }
+        if (!r.authorized(call)) return 1;
         c.request_complete_close(obj, call);
-        finish(&r.dialog, null);
+        r.finish(null);
         return 1;
     }
 
     fn vanished(_: *c.GDBusConnection, _: String, r: *Request) callconv(.c) void {
-        finish(&r.dialog, null);
+        r.finish(null);
     }
 
     fn deinit(r: *Request) void {
@@ -110,16 +170,18 @@ const Request = struct {
         c.g_variant_unref(r.options);
         r.arena.deinit();
     }
-};
 
-pub fn finish(dialog: *Dialog, result: ?*c.GVariant) void {
-    const r: *Request = @fieldParentPtr("dialog", dialog);
-    c.g_bus_unwatch_name(r.watch);
-    c.g_dbus_interface_skeleton_unexport(r.skeleton());
-    if (r.modal) |m| c.xdg_dialog_v1_destroy(m);
-    if (r.imported) |p| c.zxdg_imported_v2_destroy(p);
-    dialog.deinit();
-    reply(r.call, if (result == null) 1 else 0, result);
-    r.deinit();
-    gpa.destroy(r);
-}
+    pub fn finish(r: *Request, result: ?*c.GVariant) void {
+        c.g_bus_unwatch_name(r.watch);
+        if (r.dialog == .apps) _ = r.chooser.apps.remove(std.mem.span(c.g_dbus_interface_skeleton_get_object_path(r.skeleton())));
+        c.g_dbus_interface_skeleton_unexport(r.skeleton());
+        if (r.modal) |m| c.xdg_dialog_v1_destroy(m);
+        if (r.imported) |p| c.zxdg_imported_v2_destroy(p);
+        switch (r.dialog) {
+            inline else => |*dialog| dialog.deinit(),
+        }
+        reply(r.call, if (result == null) 1 else 0, result);
+        r.deinit();
+        gpa.destroy(r);
+    }
+};

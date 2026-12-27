@@ -11,7 +11,6 @@ pub const Mode = enum { open, save, batch };
 mode: Mode,
 directory: bool,
 multiple: bool,
-modal: bool,
 accept: []const u8,
 folder: []const u8,
 name: []const u8,
@@ -31,13 +30,13 @@ const Choice = struct {
     checked: bool,
 };
 
-fn boolean(v: Variant, key: String, default: bool) bool {
+pub fn boolean(v: Variant, key: String, default: bool) bool {
     var b: c_int = @intFromBool(default);
     _ = c.g_variant_lookup(v, key, "b", &b);
     return b != 0;
 }
 
-fn string(v: Variant, key: String) []const u8 {
+pub fn string(v: Variant, key: String) [:0]const u8 {
     var s: String = "";
     _ = c.g_variant_lookup(v, key, "&s", &s);
     return std.mem.span(s);
@@ -82,7 +81,6 @@ pub fn parse(a: Allocator, mode: Mode, v: Variant) !Options {
     }
     var o: Options = .{
         .mode = mode,
-        .modal = boolean(v, "modal", true),
         .directory = directory,
         .multiple = mode == .open and boolean(v, "multiple", false),
         .accept = if (n > 0) clean[0..n] else if (mode != .open) "Save" else if (directory) "Select" else "Open",
