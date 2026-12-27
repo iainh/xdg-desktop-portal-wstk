@@ -63,7 +63,18 @@ palette as WSTK controls. It emits `SettingChanged` when the accent changes.
 `color-scheme` and `contrast` report no preference. The backend doesn't
 export GNOME-specific settings.
 
-Keep `xdg-desktop-portal-gtk` installed for Print for now.
+`org.freedesktop.impl.portal.Print` supports `PreparePrint` and `Print`.
+Choose a CUPS queue, copies, page ranges, paper size, orientation, colour
+and duplex mode, or save to a new file. The application renders the selected
+PDF, PostScript or SVG format. Direct print requests save the supplied bytes
+without conversion. A prepared job token works once for the same application
+and D-Bus connection and expires after five minutes.
+
+Printing uses `cat` and `timeout` from coreutils. Install `lpstat` and `lp`
+from CUPS for printer queues. PDF and PostScript previews need Ghostscript
+and Bubblewrap with user namespaces enabled. Use **Preview** (Ctrl+P), then
+the left and right arrow keys to change pages. The preview shows the source
+document, before printer settings take effect.
 
 ScreenCast, Screenshot and Secret use separate backends in WayStep.
 
@@ -86,7 +97,7 @@ WayStep defaults. `test` checks desktop services without a display. `test-ui` ru
 the portal dialogs in a headless compositor and needs `waystep`
 and `waystepctl` on `PATH`.
 
-## Select WSTK for settings and dialogs
+## Select WSTK as the WayStep backend
 
 Build with `zig build --prefix /usr` and a staging `DESTDIR` when packaging
 for `/usr`. Install the executable, D-Bus service and `wstk.portal` together.
@@ -98,18 +109,11 @@ Copy WayStep's installed `waystep-portals.conf` to
 have a user override. Set these entries under `[preferred]`:
 
 ```ini
+default=wstk
 org.freedesktop.impl.portal.Settings=wstk
-org.freedesktop.impl.portal.FileChooser=wstk
-org.freedesktop.impl.portal.AppChooser=wstk
-org.freedesktop.impl.portal.Access=wstk
-org.freedesktop.impl.portal.Account=wstk
-org.freedesktop.impl.portal.Email=wstk
-org.freedesktop.impl.portal.DynamicLauncher=wstk
-org.freedesktop.impl.portal.Notification=wstk
-org.freedesktop.impl.portal.Inhibit=wstk
 ```
 
-Keep `default=gtk` and the existing exceptions. Sign out and back in,
+Keep the existing Secret, ScreenCast and Screenshot entries. Sign out and back in,
 then read the accent through the application-facing portal:
 
 ```sh

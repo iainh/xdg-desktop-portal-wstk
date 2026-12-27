@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         "sh",       "-ec",
         \\cd "$1"
         \\dir=$(pkg-config --variable=interfaces_dir xdg-desktop-portal)/org.freedesktop.impl.portal
-        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Notification Inhibit Session Request; do
+        \\for iface in Settings FileChooser AppChooser Access Account Email DynamicLauncher Notification Inhibit Print Session Request; do
         \\    set -- "$@" "$dir.$iface.xml"
         \\done
         \\shift

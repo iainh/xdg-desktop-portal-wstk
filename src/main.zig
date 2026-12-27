@@ -159,6 +159,9 @@ pub fn main(init: std.process.Init) !void {
     const inhibit = try @import("inhibit.zig").exportPortal(bus);
     defer c.g_object_unref(inhibit);
     defer c.g_dbus_interface_skeleton_unexport(inhibit);
+    const print = try @import("print.zig").exportPortal(&chooser, bus);
+    defer c.g_object_unref(print);
+    defer c.g_dbus_interface_skeleton_unexport(print);
     const owner = c.g_bus_own_name_on_connection(bus, bus_name, c.G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, null, @ptrCast(&Loop.lost), &loop, null);
     defer c.g_bus_unown_name(owner);
     // Settings works without a display. Connect only for the first dialog.

@@ -6,6 +6,7 @@ const Dialog = @import("dialog.zig");
 const AppDialog = @import("app_dialog.zig");
 const AccessDialog = @import("access_dialog.zig");
 const Form = @import("form.zig");
+const Print = @import("print.zig");
 const Chooser = @This();
 const gpa = std.heap.c_allocator;
 const String = [*:0]const u8;
@@ -137,9 +138,9 @@ fn handle(_: *c.FileChooser, call: *c.GDBusMethodInvocation, path: String, _: St
     return 1;
 }
 
-const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt, form: Form.Prompt };
+const Input = union(enum) { files: []const u8, apps: Choices, access: AccessDialog.Prompt, form: Form.Prompt, print: Print.Input };
 
-fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, input: Input, options: *c.GVariant) !void {
+pub fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:0]const u8, input: Input, options: *c.GVariant) !void {
     const r = try gpa.create(Request);
     errdefer gpa.destroy(r);
     r.* = .{ .chooser = self, .call = call, .options = c.g_variant_ref(options).?, .object = c.request_skeleton_new().? };
@@ -156,7 +157,12 @@ fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:
     const home = wstk.gnustep_paths.homeDir(self.env);
     const config = wstk.gtk_settings.fontConfig(r.arena.allocator(), self.io, self.env, home) orelse wstk.ui.FontConfig{};
     const accent = wstk.ui.readAccent(gpa, self.io, self.env);
-    const window = switch (input) {
+    const window: ?*wstk.client.Surface = switch (input) {
+        .print => |job| blk: {
+            r.dialog = .{ .print = undefined };
+            try r.dialog.print.init(r, config, accent, job);
+            break :blk r.dialog.print.window;
+        },
         .form => |app| blk: {
             r.dialog = .{ .form = undefined };
             try r.dialog.form.init(r, config, accent, app);
@@ -185,13 +191,15 @@ fn show(self: *Chooser, call: *c.GDBusMethodInvocation, path: String, parent: [:
             break :blk r.dialog.apps.window;
         },
     };
-    r.setParent(window, parent);
-    const token = Options.string(options, "activation_token");
-    if (token.len > 0) self.display.?.activateWith(window, token);
+    if (window) |surface| {
+        r.setParent(surface, parent);
+        const token = Options.string(options, "activation_token");
+        if (token.len > 0) self.display.?.activateWith(surface, token);
+    }
     r.watch = c.g_bus_watch_name_on_connection(bus, c.g_dbus_method_invocation_get_sender(call), 0, null, @ptrCast(&Request.vanished), r, null);
 }
 
-fn reply(call: *c.GDBusMethodInvocation, code: u32, result: ?*c.GVariant) void {
+pub fn reply(call: *c.GDBusMethodInvocation, code: u32, result: ?*c.GVariant) void {
     const dict = result orelse c.g_variant_new_array(@ptrCast("{sv}"), null, 0);
     c.g_dbus_method_invocation_return_value(call, c.g_variant_new("(u@a{sv})", code, dict));
 }
@@ -203,7 +211,7 @@ pub const Request = struct {
     options: *c.GVariant,
     object: *c.Request,
     watch: c_uint = 0,
-    dialog: union(enum) { files: Dialog, apps: AppDialog, access: AccessDialog, form: Form } = undefined,
+    dialog: union(enum) { files: Dialog, apps: AppDialog, access: AccessDialog, form: Form, print: Print } = undefined,
     imported: ?*c.struct_zxdg_imported_v2 = null,
     modal: ?*c.struct_xdg_dialog_v1 = null,
 
@@ -258,7 +266,7 @@ pub const Request = struct {
         r.respond(if (result == null) 1 else 0, result);
     }
 
-    fn respond(r: *Request, code: u32, result: ?*c.GVariant) void {
+    pub fn respond(r: *Request, code: u32, result: ?*c.GVariant) void {
         c.g_bus_unwatch_name(r.watch);
         if (r.dialog == .apps) _ = r.chooser.apps.remove(std.mem.span(c.g_dbus_interface_skeleton_get_object_path(r.skeleton())));
         c.g_dbus_interface_skeleton_unexport(r.skeleton());

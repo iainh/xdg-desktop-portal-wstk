@@ -17,7 +17,11 @@ variant = GLib.Variant
 
 
 def request(method, path=handle, apps=None, **options):
-    if method == 'PrepareInstall':
+    if method == 'PreparePrint':
+        interface = 'org.freedesktop.impl.portal.Print'
+        settings = {k: variant('s', v) for k, v in options.pop('settings', {}).items()}
+        args = variant('(osssa{sv}a{sv}a{sv})', (path, 'test', '', 'Print notes', settings, {}, options))
+    elif method == 'PrepareInstall':
         interface = 'org.freedesktop.impl.portal.DynamicLauncher'
         args = variant('(osssva{sv})', (path, 'org.example.Browser', '', 'Notes', options.pop('icon'), options))
     elif method == 'GetUserInformation':
@@ -188,7 +192,74 @@ def check_files():
     assert result(other) == (0, {'uris': [folder.as_uri()], 'writable': False})
 
 
-with subprocess.Popen([sys.argv[1]], env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent')) as backend:
+def check_print():
+    source = folder / 'source.ps'
+    source.write_bytes(b'%!PS\n/Helvetica findfont 36 scalefont setfont 80 640 moveto (Notes) show showpage\n')
+
+    def submit(token, app='test'):
+        pending = []
+        fds = Gio.UnixFDList.new()
+        with source.open('rb') as stream:
+            index = fds.append(stream.fileno())
+        args = variant('(osssha{sv})', (handle, app, '', 'Print notes', index, {'token': variant('u', token)}))
+        bus.call_with_unix_fd_list(service, desktop, 'org.freedesktop.impl.portal.Print', 'Print',
+                                   args, None, 0, 5000, fds, None, lambda conn, res: pending.append(res))
+        return pending
+
+    def finish(pending):
+        while not pending:
+            GLib.MainContext.default().iteration(True)
+        return bus.call_with_unix_fd_list_finish(pending.pop())[0].unpack()
+
+    def prepare(**options):
+        pending = request('PreparePrint', **options)
+        ctl('key', 'Return')
+        code, data = result(pending)
+        assert code == 0 and data['token']
+        return data
+
+    output = Path.home() / 'Notes.ps'
+    data = prepare(settings={'output-basename': 'Notes', 'output-uri': source.as_uri()},
+                   supported_output_file_formats=variant('as', ['ps']))
+    assert data['settings']['output-uri'] == output.as_uri()
+    assert data['page-setup']['Width'] == 210
+    token = data['token']
+    for app in ['other', 'test']:
+        pending = submit(token, app)
+        time.sleep(0.25)
+        ctl('key', 'Escape')
+        assert finish(pending) == (1, {})
+        if app == 'other':
+            assert not output.exists()
+            assert finish(submit(token)) == (0, {})
+            assert output.read_bytes() == source.read_bytes()
+
+    token = prepare()['token']
+    existing = Path.home() / 'Print.pdf'
+    existing.write_bytes(b'original')
+    assert finish(submit(token)) == (2, {})
+    assert existing.read_bytes() == b'original'
+
+    data = prepare(settings={'printer': 'Office', 'n-copies': '3', 'print-pages': 'ranges',
+                             'page-ranges': '0,2-4', 'orientation': 'reverse_landscape', 'duplex': 'vertical'})
+    assert data['settings']['page-ranges'] == '0,2-4'
+    assert data['page-setup']['Orientation'] == 'reverse-landscape'
+    assert finish(submit(data['token'])) == (0, {})
+    assert (Path.home() / 'printed').read_bytes() == source.read_bytes()
+    args = (Path.home() / 'args').read_text().splitlines()
+    for flag, value in [('-d', 'Office'), ('-n', '3'), ('-P', '1,3-5')]:
+        assert args[args.index(flag) + 1] == value
+    assert 'orientation-requested=5' in args and 'sides=two-sided-long-edge' in args
+
+
+tools = Path.home() / 'bin'
+tools.mkdir()
+for name, script in [('lpstat', 'echo Office accepting requests'),
+                     ('lp', 'printf "%s\\n" "$@" > "$HOME/args"; for f do :; done; cat "$f" > "$HOME/printed"')]:
+    (tools / name).write_text('#!/bin/sh\n' + script + '\n')
+    (tools / name).chmod(0o700)
+env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent', PATH=f'{tools}:{os.environ["PATH"]}')
+with subprocess.Popen([sys.argv[1]], env=env) as backend:
     try:
         subprocess.run(['gdbus', 'wait', '--session', '--timeout', '5', service], check=True)
         check_files()
@@ -196,5 +267,6 @@ with subprocess.Popen([sys.argv[1]], env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRES
         check_access()
         check_account()
         check_launcher()
+        check_print()
     finally:
         backend.terminate()
