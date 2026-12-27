@@ -9,5 +9,5 @@
             .hash = "wstk-0.13.0--GnrrcQDGQAsXdajlbSGO8C0I3TC1GI6U6asP0JUfmIa",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "data", "tests", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "data", "tests", "README.md", "COPYING", "LICENSING.md" },
 }

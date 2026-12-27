@@ -5,6 +5,9 @@ for WayStep. It uses [WSTK](https://github.com/iainh/wstk) for dialogs and
 desktop settings, and GIO for D-Bus. Applications keep using the standard portal
 service. The backend runs on demand and does not link GTK.
 
+Like WayStep and WSTK, the backend uses the [GNU General Public License,
+version 2 or later](LICENSING.md).
+
 ## What works
 
 `org.freedesktop.impl.portal.FileChooser` opens native Wayland dialogs for
