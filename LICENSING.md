@@ -12,5 +12,5 @@ for the full licence.
 SPDX-License-Identifier: GPL-2.0-or-later
 
 The portal builds against [WSTK](https://github.com/iainh/wstk), which uses
-the same licence. [WSTK's licensing notes](https://github.com/iainh/wstk/blob/v0.13.0/LICENSING.md)
+the same licence. [WSTK's licensing notes](https://github.com/iainh/wstk/blob/v0.14.0/LICENSING.md)
 list the sources and notices for its third-party code.
