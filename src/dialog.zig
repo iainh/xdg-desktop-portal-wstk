@@ -20,6 +20,7 @@ window: *client.Surface = undefined,
 u: ui.Context,
 options: Options,
 home: []const u8,
+places: std.ArrayList(Place) = .empty,
 icons: wstk.icon_theme.Lookup,
 icon_cache: std.StringHashMapUnmanaged(?*wstk.raster.Image) = .empty,
 folder: Folder = .{},
@@ -35,6 +36,8 @@ hidden: bool = false,
 choice_top: usize = 0,
 message: []const u8 = "",
 confirm: bool = false,
+
+const Place = struct { label: []const u8, path: []const u8, icon: []const u8 };
 
 pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wstk.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, options: Options, home: []const u8, title: []const u8) !void {
     const u = try ui.Context.init(gpa, fonts, config);
@@ -56,6 +59,23 @@ pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wst
     d.u.clipboard = .{ .ctx = display, .set = copy, .request = paste };
     d.location.editing = .standard;
     d.name.editing = .standard;
+    const a = request.arena.allocator();
+    try d.places.append(a, .{ .label = "Home", .path = home, .icon = "user-home" });
+    const shortcuts = [_]struct { c.GUserDirectory, []const u8, []const u8 }{
+        .{ c.G_USER_DIRECTORY_DESKTOP, "Desktop", "user-desktop" },
+        .{ c.G_USER_DIRECTORY_DOCUMENTS, "Documents", "folder-documents" },
+        .{ c.G_USER_DIRECTORY_DOWNLOAD, "Downloads", "folder-download" },
+        .{ c.G_USER_DIRECTORY_PICTURES, "Pictures", "folder-pictures" },
+        .{ c.G_USER_DIRECTORY_MUSIC, "Music", "folder-music" },
+        .{ c.G_USER_DIRECTORY_VIDEOS, "Videos", "folder-videos" },
+    };
+    for (shortcuts) |shortcut| {
+        const dir, const label, const image = shortcut;
+        const path = if (c.g_get_user_special_dir(dir)) |p| std.mem.span(p) else try std.fs.path.joinZ(a, &.{ home, label });
+        if (std.mem.eql(u8, path, home) or c.g_file_test(path.ptr, c.G_FILE_TEST_IS_DIR) == 0) continue;
+        try d.places.append(a, .{ .label = label, .path = path, .icon = image });
+    }
+    try d.places.append(a, .{ .label = "File System", .path = "/", .icon = "drive-harddisk" });
     d.navigate(if (options.folder.len > 0) options.folder else home) catch {
         d.navigate(home) catch try d.navigate("/");
     };
@@ -71,7 +91,7 @@ pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wst
         .batch => "Save Files",
     };
     const extra = d.extraHeight();
-    d.window = try display.window(handler, caption, "xdg-desktop-portal-wstk", 620, 396 + extra);
+    d.window = try display.window(handler, caption, "xdg-desktop-portal-wstk", 740, 440 + extra);
     d.window.setMinSize(460, 240 + extra);
 }
 
@@ -115,6 +135,7 @@ fn navigate(d: *Dialog, target: []const u8) !void {
     d.message = "";
     d.u.focus = list_id;
     try d.location.setText(gpa, d.folder.path);
+    d.location.rect.w = 0; // Fit the new path when the toolbar is laid out.
 }
 
 fn clearPreview(d: *Dialog) void {
@@ -298,13 +319,13 @@ fn pass(d: *Dialog) !Action {
             const edit = try u.textField(.of("folder-name", 0), &d.new_folder, rect(box.x + 20, box.y + 50, box.w - 40, bh), .{});
             u.label(rect(box.x + 16, box.y + 82, box.w - 32, bh), d.message, .{ .color = .hex(0xa12424) });
             if (u.button(.of("back", 0), rect(box.x + box.w - 220, box.y + 120, 94, bh), "Cancel", .{})) return .cancel;
-            if (u.button(.of("create", 0), rect(box.x + box.w - 116, box.y + 120, 96, bh), "Create", .{ .default = true }) or edit == .submitted) return .create;
+            if (u.button(.of("create", 0), rect(box.x + box.w - 116, box.y + 120, 96, bh), "Create", .{ .default = true, .icon = d.actionIcon("folder-new", true) }) or edit == .submitted) return .create;
             return .none;
         }
         u.label(rect(box.x + 16, box.y + 14, box.w - 32, bh), "Replace existing file?", .{ .font = u.theme.fonts.bold });
         u.label(rect(box.x + 16, box.y + 44, box.w - 32, 70), d.name.text.items, .{ .wrap = true });
         if (u.button(.of("back", 0), rect(box.x + box.w - 220, box.y + 120, 94, bh), "Cancel", .{ .default = true }) or key == .enter) return .cancel;
-        if (u.button(.of("replace", 0), rect(box.x + box.w - 116, box.y + 120, 96, bh), "Replace", .{})) return .accept;
+        if (u.button(.of("replace", 0), rect(box.x + box.w - 116, box.y + 120, 96, bh), "Replace", .{ .icon = d.actionIcon("document-save", true) })) return .accept;
         return .none;
     }
     return d.browser(key);
@@ -375,14 +396,58 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
         }
         u.changed = true;
     }
-    if (u.button(.of("home", 0), rect(14, 14, 68, bh), "Home", .{})) return .{ .go = d.home };
-    if (u.button(.of("up", 0), rect(88, 14, 48, bh), "Up", .{ .enabled = d.folder.path.len > 1 })) return .{ .go = ".." };
-    const location = try u.textField(location_id, &d.location, rect(144, 14, w - 212, bh), .{});
-    if (u.button(.of("go", 0), rect(w - 62, 14, 48, bh), "Go", .{}) or location == .submitted) return .{ .go = d.location.text.items };
-    const changed = !std.mem.eql(u8, d.folder.path, d.location.text.items);
     const list_y = 14 + step;
-    const list_end = bottom - 2 * step - d.extraHeight();
-    var area = rect(14, list_y, w - 28, list_end - list_y - 4);
+    const inline_status = o.filters.len == 0 and o.mode != .batch and w >= 540;
+    const options_end = bottom - 10 - @as(i32, if (inline_status) 0 else step);
+    const list_end = options_end - step - d.extraHeight();
+    var area = rect(14, list_y, w - 28, list_end - list_y - 8);
+    const places = rect(area.x, area.y, 132, area.h);
+    // The well has a one-pixel border and a shadow only on the top and left.
+    const inner = rect(places.x + 2, places.y + 2, places.w - 3, places.h - 3);
+    const sidebar = w >= 640 and inner.h >= bh + 1 + @as(i32, @intCast(d.places.items.len)) * (bh + 2);
+    if (sidebar) {
+        if (u.painting()) {
+            const corners = ui.look.Corners.save(u.canvas(), places.x, places.y, places.w, places.h);
+            u.fill(places, pal.white);
+            ui.look.well(u.canvas(), &pal, places, false);
+            const header = rect(inner.x, inner.y, inner.w, bh);
+            u.fill(header, pal.menu);
+            u.fill(rect(inner.x, inner.y + bh, inner.w, 1), pal.shade);
+            u.label(header.cutLeft(2), "Places", .{ .font = u.theme.fonts.bold });
+            corners.round(u.canvas(), pal.outline);
+        }
+        for (d.places.items, 0..) |place, i| {
+            const r = rect(inner.x, inner.y + bh + 1 + @as(i32, @intCast(i)) * (bh + 2), inner.w, bh + 2);
+            if (std.mem.eql(u8, place.path, d.folder.path)) u.fill(r, pal.selection);
+            const img = d.icon(place.icon) orelse d.icon("folder");
+            if (u.button(.of("place", i), r, if (img != null) place.label else "", .{ .flat = true, .icon = img })) return .{ .go = place.path };
+            if (img == null) u.label(r, place.label, .{});
+        }
+        area = area.cutLeft(places.w + 8);
+    } else if (u.button(.of("home", 0), rect(14, 14, 74, bh), "Home", .{ .icon = d.actionIcon("go-home", true) })) return .{ .go = d.home };
+    const up_x: i32 = if (sidebar) 14 else 94;
+    const can_up = d.folder.path.len > 1;
+    if (u.button(.of("up", 0), rect(up_x, 14, 56, bh), "Up", .{ .enabled = can_up, .icon = d.actionIcon("go-up", can_up) })) return .{ .go = ".." };
+    const can_create = o.mode != .open or o.directory;
+    const go_x = w - @as(i32, if (can_create) 190 else 70);
+    const path_rect = rect(up_x + 64, 14, go_x - up_x - 72, bh);
+    if (d.location.rect.w != path_rect.w) {
+        // Keep the current folder visible even in a narrow window.
+        d.location.rect = path_rect;
+        d.location.view_position = 0;
+        d.location.select(d.location.anchor, d.location.cursor);
+    }
+    const location = try u.textField(location_id, &d.location, path_rect, .{});
+    if (u.button(.of("go", 0), rect(go_x, 14, 56, bh), "Go", .{ .icon = d.actionIcon("go-next", true) }) or location == .submitted) return .{ .go = d.location.text.items };
+    if (can_create and u.button(.of("new", 0), rect(w - 126, 14, 112, bh), "New Folder…", .{ .icon = d.actionIcon("folder-new", true) })) {
+        d.creating = true;
+        d.message = "";
+        try d.new_folder.setText(gpa, "");
+        u.focus = .of("folder-name", 0);
+        u.changed = true;
+        return .none;
+    }
+    const changed = !std.mem.eql(u8, d.folder.path, d.location.text.items);
     if (d.preview) |img| {
         const width: i32 = @intCast(img.width);
         const height: i32 = @intCast(img.height);
@@ -433,7 +498,7 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
         y += step;
     }
     if (o.choices.len > 0) {
-        const scroll = u.beginScroll(.of("choices", 0), rect(14, y, w - 28, bottom - step - y), @as(i32, @intCast(o.choices.len)) * step, &d.choice_top);
+        const scroll = u.beginScroll(.of("choices", 0), rect(14, y, w - 28, options_end - y), @as(i32, @intCast(o.choices.len)) * step, &d.choice_top);
         defer u.endScroll(scroll);
         const r = scroll.content;
         for (o.choices, 0..) |*ch, i| {
@@ -447,23 +512,57 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
             }
         }
     }
-    const hint = if (changed) "Press Go to open this location." else if (o.multiple) "Ctrl-click to add items, Shift-click to select a range." else if (o.directory) "Select a folder or use the current folder." else "";
-    u.label(rect(12, bottom - step, w - 24, bh), if (d.message.len > 0) d.message else hint, .{ .color = if (d.message.len > 0) .hex(0xa12424) else pal.secondary });
+    var status: [64]u8 = undefined;
+    const count = d.folder.entries.len;
+    const hint = if (changed)
+        "Press Go to open this location."
+    else if (o.directory)
+        "Select a folder or use the current folder."
+    else if (o.multiple and d.selected_count == 0)
+        "Ctrl-click to add items, Shift-click to select a range."
+    else if (d.selected_count > 0)
+        try std.fmt.bufPrint(&status, "{d} selected", .{d.selected_count})
+    else if (count == 1)
+        "1 item"
+    else
+        try std.fmt.bufPrint(&status, "{d} items", .{count});
+    const status_area = if (inline_status) rect(180, list_end, w - 190, bh) else rect(10, options_end, w - 20, bh);
+    u.label(status_area, if (d.message.len > 0) d.message else hint, .{
+        .color = if (d.message.len > 0) .hex(0xa12424) else pal.secondary,
+        .alignment = if (inline_status) .right else .left,
+    });
+    u.fill(rect(14, bottom - 9, w - 28, 1), pal.shade);
     if (o.mode == .open) _ = d.toggle(write_id, rect(14, bottom, 144, bh), "Allow writing", &o.writable);
-    if ((o.mode != .open or o.directory) and u.button(.of("new", 0), rect(if (o.mode == .open) 158 else 14, bottom, 108, bh), "New Folder…", .{})) {
-        d.creating = true;
-        d.message = "";
-        try d.new_folder.setText(gpa, "");
-        u.focus = .of("folder-name", 0);
-        u.changed = true;
-        return .none;
-    }
     const label = if (!o.directory and d.selectedFolder() != null) "Open" else o.accept;
-    const bw = @min(w - (if (o.mode == .open and o.directory) @as(i32, 386) else 312), u.buttonWidth(label, 92));
-    if (u.button(.of("cancel", 0), rect(w - bw - 114, bottom, 92, bh), "Cancel", .{})) return .cancel;
     const enabled = !changed and (o.directory or d.selected_count != 0 or (o.mode == .save and d.name.text.items.len != 0));
-    if (u.button(.of("accept", 0), rect(w - bw - 14, bottom, bw, bh), label, .{ .default = true, .enabled = enabled }) or (key == .enter and !changed)) return .accept;
+    const image = if (o.mode == .open and o.directory) d.actionIcon("dialog-ok", enabled) else null;
+    const bw = @min(w - 280, if (image != null) @max(94, u.iconButtonWidth(label, 16, bh)) else u.buttonWidth(label, 94));
+    if (u.button(.of("cancel", 0), rect(w - bw - 116, bottom, 94, bh), "Cancel", .{})) return .cancel;
+    if (u.button(.of("accept", 0), rect(w - bw - 14, bottom, bw, bh), label, .{ .default = true, .enabled = enabled, .icon = image }) or (key == .enter and !changed)) return .accept;
     return .none;
+}
+
+fn actionIcon(d: *Dialog, comptime name: []const u8, enabled: bool) ?*wstk.raster.Image {
+    const img = d.icon(name) orelse d.icon(name ++ "-symbolic") orelse return null;
+    if (enabled) return img;
+    // WSTK dims the button label but leaves the image to the caller.
+    const slot = d.icon_cache.getOrPut(d.request.arena.allocator(), "disabled:" ++ name) catch return null;
+    if (!slot.found_existing) {
+        slot.value_ptr.* = wstk.raster.cloneImage(img) catch null;
+        if (slot.value_ptr.*) |copy_img| {
+            const pixels = copy_img.pixels();
+            var i: usize = 0;
+            while (i < pixels.len) : (i += copy_img.channels()) {
+                if (copy_img.hasAlpha()) {
+                    pixels[i + 3] /= 3;
+                } else {
+                    const gray: u16 = d.u.theme.palette.gray.r;
+                    for (pixels[i..][0..3]) |*channel| channel.* = @intCast((channel.* + 2 * gray) / 3);
+                }
+            }
+        }
+    }
+    return slot.value_ptr.*;
 }
 
 fn icon(d: *Dialog, name: []const u8) ?*wstk.raster.Image {
