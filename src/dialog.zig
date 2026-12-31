@@ -20,6 +20,8 @@ window: *client.Surface = undefined,
 u: ui.Context,
 options: Options,
 home: []const u8,
+icons: wstk.icon_theme.Lookup,
+icon_cache: std.StringHashMapUnmanaged(?*wstk.raster.Image) = .empty,
 folder: Folder = .{},
 location: ui.TextField,
 name: ui.TextField,
@@ -37,7 +39,18 @@ confirm: bool = false,
 pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wstk.font.Library, config: ui.FontConfig, accent: ui.Palette.Accent, options: Options, home: []const u8, title: []const u8) !void {
     const u = try ui.Context.init(gpa, fonts, config);
     const field = ui.TextField.init(u.theme.fonts.normal, .{ .h = u.theme.metrics.field_height });
-    d.* = .{ .request = request, .u = u, .options = options, .home = home, .location = field, .name = field, .new_folder = field };
+    const chooser = request.chooser;
+    const theme = wstk.icon_theme.userTheme(request.arena.allocator(), chooser.io, chooser.env, home) catch "Adwaita";
+    d.* = .{
+        .request = request,
+        .u = u,
+        .options = options,
+        .home = home,
+        .icons = .init(gpa, chooser.io, chooser.env, home, theme, &.{}),
+        .location = field,
+        .name = field,
+        .new_folder = field,
+    };
     errdefer d.release();
     d.u.theme.palette = .withAccent(accent);
     d.u.clipboard = .{ .ctx = display, .set = copy, .request = paste };
@@ -64,6 +77,9 @@ pub fn init(d: *Dialog, request: *Request, display: *client.Display, fonts: *wst
 
 fn release(d: *Dialog) void {
     d.clearPreview();
+    var images = d.icon_cache.valueIterator();
+    while (images.next()) |image| if (image.*) |img| img.release();
+    d.icons.deinit();
     d.folder.arena.deinit();
     d.location.deinit(gpa);
     d.name.deinit(gpa);
@@ -450,13 +466,41 @@ fn browser(d: *Dialog, key: ui.Key) !Action {
     return .none;
 }
 
+fn icon(d: *Dialog, name: []const u8) ?*wstk.raster.Image {
+    if (d.icon_cache.get(name)) |cached| return cached;
+    const a = d.request.arena.allocator();
+    const key = a.dupe(u8, name) catch return null;
+    const slot = d.icon_cache.getOrPut(a, key) catch return null;
+    slot.value_ptr.* = null;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = d.icons.find(name, 32, &buf) orelse return null;
+    slot.value_ptr.* = wstk.raster.loadImage(gpa, path, .{ .svg_size = 32 }) catch null;
+    return slot.value_ptr.*;
+}
+
+fn fileIcon(d: *Dialog, name: [:0]const u8) ?*wstk.raster.Image {
+    const mime = c.g_content_type_guess(name.ptr, null, 0, null) orelse return null;
+    defer c.g_free(mime);
+    const themed = c.g_content_type_get_icon(mime) orelse return null;
+    defer c.g_object_unref(themed);
+    if (c.g_type_check_instance_is_a(@ptrCast(@alignCast(themed)), c.g_themed_icon_get_type()) == 0) return null;
+    var names = c.g_themed_icon_get_names(@ptrCast(themed));
+    while (names[0] != null) : (names += 1) {
+        if (d.icon(std.mem.span(names[0]))) |img| return img;
+    }
+    return null;
+}
+
 pub fn drawRow(d: *Dialog, u: *ui.Context, row: ui.Context.Row) void {
     const entry = d.folder.entries[row.index];
     const p = u.theme.palette;
     const r = row.rect;
     if (entry.selected != row.selected) u.fill(r, if (entry.selected) p.selection else p.white);
     const y = @divTrunc(r.h - 14, 2);
-    if (entry.dir) {
+    const image = if (entry.dir) d.icon("folder") orelse d.icon("inode-directory") else d.fileIcon(entry.name);
+    if (image) |img| {
+        u.image(img, rect(7, y - 1, 16, 16));
+    } else if (entry.dir) {
         u.fill(rect(7, y, 8, 4), p.accent_bottom);
         u.fill(rect(7, y + 2, 17, 12), p.accent_bottom);
         u.fill(rect(8, y + 4, 15, 9), p.accent_top);
